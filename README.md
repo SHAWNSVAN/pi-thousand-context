@@ -1,79 +1,169 @@
-# billion-context-pi-lean (personal fork)
+# pi-thousand-context
 
-[简体中文](README_zh-CN.md)
+[简体中文](README.zh-CN.md)
 
-My personal fork of a Pi context-compression extension, retuned with fixed
-window-size presets (`256k` / `512k` / `1m`). Not affiliated with upstream; no
-support promised.
+A personal Pi extension for long-session context compression. This fork retunes
+the lean ACP compression stack for `256K`, `512K`, and `1M` token windows while
+keeping the model-facing resident surface small.
 
-## Upstream chain
+## Features
 
-[ranxianglei/billion-context-pi](https://github.com/ranxianglei/billion-context-pi)
-v0.1.83 (ACP compression engine) →
-[kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean)
-(lean tool surface, ~503 always-on tokens) →
-this fork (`SHAWNSVAN`).
-
-For how it works, full configuration reference, and token benchmarks, see the
-[kunkun9527 upstream README](https://github.com/kunkun9527/billion-context-pi-lean#readme)
-and its
-[CONFIGURATION.md](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CONFIGURATION.md).
-This README only lists what I changed.
-
-## My changes
-
-Upstream defaults assume a ~200K window. On larger windows that compresses
-far too early (single-digit usage percentages) and budgets summaries far too
-small. Tuning now follows three fixed presets, chosen automatically as the
-nearest of `256k` / `512k` / `1m` unless user-level `~/.pi/acp.json` sets
-`windowPreset` (`auto`, `256k`, `512k`, or `1m`):
-
-- **`256k`**: upstream/kernel defaults (no usage floor, pressure 75%,
-  emergency 95%, growth step 50K, recent zone 5 msgs / 5K, no read
-  protection, compress range 5K, summary cap 20K chars).
-- **`512k`**: fixed middle tier (usage floor 20%, pressure 70%, emergency
-  90%, growth step 100K, minimum benefit 10K, recent zone 12 msgs / 25K,
-  recent `read` protected, compress range 10K, summary cap 30K chars).
-- **`1m`**: the previous 1M retune (usage floor 40%, pressure 65%, emergency
-  85%, growth step 150K, minimum benefit 20K, recent zone 20 msgs / 50K,
-  recent `read` protected, compress range 20K, summary cap 60K chars).
-
-Explicit `acp.json` values still win over preset defaults. Config and prompt
-packs are user-level only (`~/.pi/acp.json`, `~/.pi/acp/packs`); project
-`.pi/acp.json` and `.pi/acp/packs` are ignored.
-
-- **Usage floor for soft nudges**: `compress.minNudgeUsagePct` (panel:
-  "Nudge floor") — growth nudges are not injected below this share of the
-  window; pressure/emergency nudges are unaffected. `0` disables.
-- **Removed the dedicated cheap summary model** (`compressionModelId`,
-  `/acp compact`, panel item). My main model is already the cheap tier and
-  summaries reuse its prompt cache, so a separate summary model only adds
-  cost and fidelity loss. The main model writes summaries itself; an old
-  `compressionModelId` key in `acp.json` is ignored. Idle compact is kept.
-
-- **Post-fold re-anchor**: the newest active block's summary carries one
-  appended line at render time telling the model to re-read the current
-  Unit/task file and check `git status` before continuing from folded
-  context (summaries are reference only; files win). Config:
-  `compress.reanchor` — unset = default line, `""` = off, other string =
-  custom. Stored summaries are never modified, so re-folding cannot stack
-  copies; zero resident cost.
-
-Everything else is upstream lean behavior, including hand-picked upstream
-fixes; see [CHANGELOG.md](CHANGELOG.md) for this fork's entries.
+- Fixed window profiles (`256k`, `512k`, `1m`) selected automatically from the
+  model's effective context window, with an explicit override available.
+- Lean model-facing surface: `compress` remains a direct tool; low-frequency
+  `decompress`, `search_context`, `acp_status`, and `acp_cache` operations share
+  the `acp_context` tool and a short resident prompt.
+- Main-model summaries: the active model writes summaries; no separate summary
+  model is configured.
+- Configurable soft-nudge usage floor, optional idle compaction, and a
+  render-time post-fold re-anchor.
+- User-level only configuration under `~/.pi/acp.json`, with user prompt packs
+  under `~/.pi/acp/packs`.
 
 ## Install
 
 ```bash
-pi install git:github.com/SHAWNSVAN/billion-context-pi-lean
-# or, from a local checkout:
+pi install npm:@shawsvan/pi-thousand-context
+pi install git:github.com/SHAWNSVAN/pi-thousand-context
+
+# or from a local checkout
 pi install .
 ```
 
-Don't enable it together with `billion-context-pi`, `billion-context`, or
-the kunkun9527 lean build — tools and hooks would register twice. Start a
-new Pi session after installing; `/acp` shows status, `/acp-config` settings.
+Do not enable this package alongside another ACP compression extension: tools
+and hooks would register twice. Start a new Pi session after installing.
+
+## Requirements
+
+- Node.js 20 or newer.
+- A Pi host that provides `systemPromptOptions` for named system-prompt
+  sections. Legacy hosts receive no resident ACP prompt.
+
+## Usage
+
+Start a new Pi session after installation. As context grows, the extension
+injects compression reminders and exposes the `compress` and `acp_context`
+tools to the model. After a fold, block summaries stay visible; the model
+should use search or decompress only when it needs a detail missing from a
+summary.
+
+Human-facing commands:
+
+- `/acp` or `/acp-status` shows context usage, block tiers, token breakdown,
+  and compression status.
+- `/acp-config` opens the TUI settings panel for `~/.pi/acp.json`; outside TUI
+  mode, edit that file directly.
+- `/acp-cache` shows prompt-cache reconciliation; add `full` for the
+  line-by-line report.
+- `/acp-search <query>` searches folded-block summaries; `/acp-decompress
+  <blockId>` previews a block without unfolding it.
+
+## Configuration
+
+Configuration and prompt packs are user-level only:
+
+- `~/.pi/acp.json` — ACP settings.
+- `~/.pi/acp/packs` — user prompt packs alongside the built-ins.
+
+Project-local `.pi/acp.json` and `.pi/acp/packs` are ignored.
+
+The extension selects the nearest of `256k`, `512k`, and `1m` from the
+effective context window; ties go to the lower tier. Set the top-level
+`windowPreset` key in `~/.pi/acp.json` to `auto` (the default), `256k`, `512k`,
+or `1m` to override automatic selection.
+
+| Preset | Soft nudge floor | Pressure threshold | Emergency / truncate | Growth step | Min pressure benefit | Recent zone | Protect recent `read` | Min compress range | Summary cap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| `256k` | `0` (off) | 75% | 95% | 50K | 5K (kernel default) | 5 msgs / 5K | No | 5K | 20K chars |
+| `512k` | 20% | 70% | 90% | 100K | 10K | 12 msgs / 25K | Yes | 10K | 30K chars |
+| `1m` | 40% | 65% | 85% | 150K | 20K | 20 msgs / 50K | Yes | 20K | 60K chars |
+
+Explicit values in `acp.json` win over preset defaults. Settings under
+`compress` resolve per field, with model overrides over provider overrides over
+global settings.
+
+Additional settings:
+
+- `compress.minNudgeUsagePct` sets the soft growth-nudge floor (ratio or percent
+  string). `0` disables it; pressure and emergency nudges are unaffected. The
+  panel label is "Nudge floor".
+- `compress.reanchor` controls the render-time line appended to the newest
+  active block's summary after a fold. Unset uses the default re-read/check-
+  `git status` reminder, `""` disables it, and a non-empty string sets custom
+  text. Stored summaries are not modified, so re-folding cannot stack copies,
+  and the line costs no resident tokens.
+- `idleCompact` is off by default. Set `true` or
+  `{ "enabled": true, "idleMinutes": 29 }` to show one compression nudge after
+  the prefix has been idle; `idleMinutes` defaults to 29.
+- `enabled: false` disables the extension. This is read at extension load;
+  restart Pi after changing it.
+
+For example, force the `1m` profile and enable idle compaction:
+
+```json
+{
+  "windowPreset": "1m",
+  "idleCompact": {
+    "enabled": true,
+    "idleMinutes": 29
+  }
+}
+```
+
+## Upstream and fork changes
+
+This repository is a personal fork of
+[kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean),
+which is a lean fork of
+[ranxianglei/billion-context-pi](https://github.com/ranxianglei/billion-context-pi)
+v0.1.83. Not affiliated with upstream; no support is promised.
+
+Upstream documentation:
+
+- [kunkun9527/billion-context-pi-lean README](https://github.com/kunkun9527/billion-context-pi-lean#readme)
+- [Upstream CONFIGURATION.md](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CONFIGURATION.md)
+
+Changes in this fork:
+
+- **Fixed window presets**: upstream defaults target a ~200K window. This fork
+  uses `256k`, `512k`, and `1m` tiers so large windows do not compress at
+  single-digit usage or keep undersized summary budgets. `256k` retains the
+  upstream/kernel defaults.
+- **User-level config only**: only `~/.pi/acp.json` and `~/.pi/acp/packs` are
+  read; project-local `.pi/...` files are ignored.
+- **Soft-nudge usage floor**: `compress.minNudgeUsagePct` suppresses growth-band
+  nudges below the chosen share of the window while leaving pressure and
+  emergency nudges unchanged.
+- **Main-model summaries only**: removed the dedicated cheap summary model,
+  `compressionModelId`, `/acp compact`, and the Summary model panel item. Old
+  `compressionModelId` keys are ignored as unknown. Idle compact remains.
+- **Post-fold re-anchor**: the newest active block's summary gets a render-time
+  reminder to re-read the current Unit/task file and check `git status`;
+  configured by `compress.reanchor` and never written back to stored summaries.
+
+All other ACP and lean-surface behavior is inherited from upstream, including
+hand-picked upstream fixes. See [CHANGELOG.md](CHANGELOG.md) for fork-specific
+entries.
+
+## Development
+
+- `src/` contains the Pi adapter runtime; `lean/index.ts` is the facade loaded
+  by `package.json` (`pi.extensions`).
+- `dist/` is committed build output. Pi installs git packages without building,
+  so run `npm run build` and commit `dist/` with source changes.
+- Run `npm run check` before committing. It runs both typechecks, runtime tests,
+  the build, and facade tests.
+- Run `npm run e2e` for the end-to-end scenarios after `npm ci` and
+  `npm run build`.
+- Running a single test file directly needs
+  `--import ./tests/support/isolate-env.ts`; otherwise it writes to the real
+  `~/.pi/acp.log`.
+- Upstream fixes are cherry-picked by hand; do not merge upstream wholesale.
+
+See [AGENTS.md](AGENTS.md) for contributor rules and [CHANGELOG.md](CHANGELOG.md)
+for user-visible changes.
 
 ## License
 
-MIT. Copyright (c) 2026 ranxianglei and kunkun9527; see [LICENSE](LICENSE).
+MIT. Copyright (c) 2026 ranxianglei and kunkun9527; see
+[LICENSE](LICENSE).
