@@ -20,7 +20,7 @@
 ## 安装
 
 ```bash
-pi install npm:@shawsvan/pi-thousand-context
+pi install npm:@shawn-svan/pi-thousand-context
 pi install git:github.com/SHAWNSVAN/pi-thousand-context
 
 # 或在本地 checkout 中安装

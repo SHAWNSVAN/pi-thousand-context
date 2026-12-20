@@ -1,5 +1,5 @@
 {
-	"name": "billion-context-pi-lean",
+	"name": "@shawn-svan/pi-thousand-context",
 	"version": "0.6.0",
 	"description": "Personal fork of billion-context-pi-lean for Pi: long-session context compression retuned for 1M-token windows, short always-on prompt.",
 	"main": "dist/index.js",
@@ -25,16 +25,20 @@
 		"schema",
 		"lean/index.ts",
 		"README.md",
+		"README.zh-CN.md",
 		"LICENSE"
 	],
+	"publishConfig": {
+		"access": "public"
+	},
 	"sideEffects": false,
-	"homepage": "https://github.com/SHAWNSVAN/billion-context-pi-lean",
+	"homepage": "https://github.com/SHAWNSVAN/pi-thousand-context",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/SHAWNSVAN/billion-context-pi-lean.git"
+		"url": "git+https://github.com/SHAWNSVAN/pi-thousand-context.git"
 	},
 	"bugs": {
-		"url": "https://github.com/SHAWNSVAN/billion-context-pi-lean/issues"
+		"url": "https://github.com/SHAWNSVAN/pi-thousand-context/issues"
 	},
 	"engines": {
 		"node": ">=20"

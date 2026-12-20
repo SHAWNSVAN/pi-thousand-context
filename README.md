@@ -23,7 +23,7 @@ keeping the model-facing resident surface small.
 ## Install
 
 ```bash
-pi install npm:@shawsvan/pi-thousand-context
+pi install npm:@shawn-svan/pi-thousand-context
 pi install git:github.com/SHAWNSVAN/pi-thousand-context
 
 # or from a local checkout
