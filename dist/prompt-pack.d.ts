@@ -5,7 +5,8 @@ import { type PiPromptSections } from "./system-prompt.js";
 import { type AcpToolName, type NudgeSectionsConfig, type ToolPromptsConfig } from "./surface.js";
 export { builtinSource, createDirPackSource, createPackResolver, defaultPack, isValidPackName, leanPack, sanitizePackSurface };
 export type { Pack, PackResolver, PackSource, PackSurface, PromptPackFile };
-export declare function defaultPackSources(cwd: string): PackSource[];
+/** User-level packs then builtins; project-local packs are ignored. */
+export declare function defaultPackSources(): PackSource[];
 export declare function packResolver(cwd: string): PackResolver;
 export declare function discoverPack(name: string, cwd: string): Pack | null;
 export declare function resolvePackName(adapter: AdapterConfig, provider?: string, modelId?: string): string;

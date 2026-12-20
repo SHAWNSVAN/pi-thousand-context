@@ -83,14 +83,27 @@ test("applyToolPromptOverrides rewrites tool text and param descriptions, leaves
   assert.equal(untouched.parameters, params);
 });
 
-test("readToolSurfaceSync picks up project .pi/acp.json (global ignored when absent there)", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "acp-surface-"));
+test("readToolSurfaceSync reads only user .pi/acp.json and ignores project config", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "acp-surface-home-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "acp-surface-project-"));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
   try {
     await mkdir(path.join(dir, ".pi"), { recursive: true });
     await writeFile(path.join(dir, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { promptSnippet: "local-snip" } } }), "utf8");
-    const out = readToolSurfaceSync(dir);
-    assert.deepEqual(out, { compress: { promptSnippet: "local-snip" } });
+    assert.deepEqual(readToolSurfaceSync(dir), {}, "project config ignored");
+
+    await mkdir(path.join(home, ".pi"), { recursive: true });
+    await writeFile(path.join(home, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { promptSnippet: "local-snip" } } }), "utf8");
+    assert.deepEqual(readToolSurfaceSync(dir), { compress: { promptSnippet: "local-snip" } });
   } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    await rm(home, { recursive: true, force: true });
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -108,6 +121,10 @@ test("sanitizeSurfaceConfig sanitizes all three surface fields", () => {
 
 test("loadUserConfig picks up the surface keys and ignores the removed delegatePrompt", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-usercfg-"));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   try {
     await mkdir(path.join(dir, ".pi"), { recursive: true });
     await writeFile(
@@ -121,6 +138,10 @@ test("loadUserConfig picks up the surface keys and ignores the removed delegateP
     assert.deepEqual(cfg.toolPrompts, { acp_status: { promptSnippet: "S" } });
     assert.equal((cfg as Record<string, unknown>).delegatePrompt, undefined, "removed delegatePrompt key is ignored");
   } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     await rm(dir, { recursive: true, force: true });
   }
 });

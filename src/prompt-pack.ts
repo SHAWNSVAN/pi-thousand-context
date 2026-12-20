@@ -5,7 +5,6 @@ import {
   createDirPackSource,
   createPackResolver,
   defaultPack,
-  defaultPackSources as kernelPackSources,
   isValidPackName,
   leanPack,
   sanitizePackSurface,
@@ -20,15 +19,13 @@ import { sanitizeToolPrompts, type AcpToolName, type NudgeSectionsConfig, type T
 export { builtinSource, createDirPackSource, createPackResolver, defaultPack, isValidPackName, leanPack, sanitizePackSurface };
 export type { Pack, PackResolver, PackSource, PackSurface, PromptPackFile };
 
-export function defaultPackSources(cwd: string): PackSource[] {
-  return kernelPackSources({
-    projectDir: userConfigPath(cwd, "acp", "packs"),
-    userDirs: [userConfigPath(homedir(), "acp", "packs")],
-  });
+/** User-level packs then builtins; project-local packs are ignored. */
+export function defaultPackSources(): PackSource[] {
+  return [createDirPackSource("user", userConfigPath(homedir(), "acp", "packs")), builtinSource];
 }
 
 export function packResolver(cwd: string): PackResolver {
-  return createPackResolver(defaultPackSources(cwd));
+  return createPackResolver(defaultPackSources());
 }
 
 export function discoverPack(name: string, cwd: string): Pack | null {
@@ -206,7 +203,7 @@ export function mergeSurface(pack: Pack | null, inline: InlineSurface): MergedSu
 export function readToolSurfaceWithPacks(cwd: string): ToolPromptsConfig {
   let inline: ToolPromptsConfig = {};
   let packName = "default";
-  for (const file of acpJsonFiles(cwd)) {
+  for (const file of acpJsonFiles()) {
     try {
       const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
       if (parsed && typeof parsed === "object") {

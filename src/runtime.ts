@@ -105,9 +105,9 @@ export interface AcpRuntime {
   /** Effective historical-image strip policy for the active model (issue #321).
    *  Host-side policy — deliberately NOT part of the kernel Config object. */
   stripImagesFor(ctx: ExtensionContext): { enabled: boolean; keepRecent: number };
-  /** Re-read ~/.<dir>/acp.json + <cwd>/<dir>/acp.json and re-derive the adapter
-   *  config when the contents change. Cheap no-op when unchanged. Called at
-   *  session_start and on every context event so config edits apply live. */
+  /** Re-read ~/.<dir>/acp.json and re-derive the adapter config when the
+   *  contents change. Cheap no-op when unchanged. Called at session_start and
+   *  on every context event so config edits apply live. */
   reloadConfig(cwd: string): Promise<void>;
   stateFor(ctx: ExtensionContext): Promise<{ state: CompressionState; coreMessages: ReturnType<typeof entriesToCoreMessages>; entries: SessionEntry[] }>;
   /** Record the EXACT sent view measured off the real processTurn output for

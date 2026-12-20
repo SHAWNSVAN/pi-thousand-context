@@ -52,11 +52,19 @@ test("loadUserConfig picks up prompts and acknowledgePromptsRisk keys", async ()
     JSON.stringify({ prompts: { compressPhilosophy: "X" }, acknowledgePromptsRisk: true }),
     "utf8",
   );
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = tmpDir;
+  process.env.USERPROFILE = tmpDir;
   try {
     const config = await loadUserConfig(tmpDir);
     assert.equal(config.acknowledgePromptsRisk, true, "acknowledgePromptsRisk loaded");
     assert.deepEqual(config.prompts, { compressPhilosophy: "X" }, "prompts loaded");
   } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

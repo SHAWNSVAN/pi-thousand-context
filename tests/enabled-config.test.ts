@@ -18,8 +18,9 @@ function withAcpJson(content: string, fn: (api: any) => void): void {
   process.env.HOME = home;
   if (prevUserProfile !== undefined) process.env.USERPROFILE = home;
   const cwd = path.join(home, "project");
-  mkdirSync(path.join(cwd, ".pi"), { recursive: true });
-  writeFileSync(path.join(cwd, ".pi", "acp.json"), content);
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(path.join(home, ".pi"), { recursive: true });
+  writeFileSync(path.join(home, ".pi", "acp.json"), content);
   const prevCwd = process.cwd();
   process.chdir(cwd);
   try {
@@ -78,8 +79,9 @@ test("#467 loadUserConfig salvages repaired config (unquoted key still applies)"
   const prevHome = process.env.HOME;
   process.env.HOME = home;
   const cwd = path.join(home, "project");
-  mkdirSync(path.join(cwd, ".pi"), { recursive: true });
-  writeFileSync(path.join(cwd, ".pi", "acp.json"), "{\n  enabled : false,\n  modelContextLimit: 123456,\n}\n");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(path.join(home, ".pi"), { recursive: true });
+  writeFileSync(path.join(home, ".pi", "acp.json"), "{\n  enabled : false,\n  modelContextLimit: 123456,\n}\n");
   const prevCwd = process.cwd();
   process.chdir(cwd);
   try {
@@ -89,6 +91,39 @@ test("#467 loadUserConfig salvages repaired config (unquoted key still applies)"
     process.chdir(prevCwd);
     process.env.HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("project .pi/acp.json enabled:false is ignored; user-level config controls enablement", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "bili-acp-project-ignore-"));
+  const project = mkdtempSync(path.join(os.tmpdir(), "bili-acp-project-cwd-"));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  if (prevUserProfile !== undefined) process.env.USERPROFILE = home;
+  mkdirSync(path.join(project, ".pi"), { recursive: true });
+  writeFileSync(path.join(project, ".pi", "acp.json"), JSON.stringify({ enabled: false }));
+  const prevCwd = process.cwd();
+  process.chdir(project);
+  try {
+    const handlers = new Map<string, ((e: any, ctx: any) => any)[]>();
+    const api = {
+      on(event: string, handler: (e: any, ctx: any) => any) { handlers.set(event, handler); },
+      tools: [] as any[],
+      commands: new Map<string, any>(),
+      registerTool(tool: any) { this.tools.push(tool); },
+      registerCommand(name: string, options: any) { this.commands.set(name, options); },
+    };
+    createAcpExtension({})(api as any);
+    assert.ok(api.tools.length > 0, "project config cannot disable the adapter");
+  } finally {
+    process.chdir(prevCwd);
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
   }
 });
 

@@ -4,6 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import { assignRefs, createCore, createInitialState, defaultConfig, type CompressionBlock, type CompressionState, type CoreMessage } from "acp-kernel";
 import { createAcpExtension } from "../src/index.js";
 import { blockSpanLabel, compressPanelBlocks, isCompressNoopText, isCompressSuccessText, summaryFingerprintLine, remainingRangesHeader, clarifyProtectedWarning } from "../src/compress-tool.js";
+import { resolveConfig } from "../src/config.js";
 import { tmpPath } from "./tmp-path.js";
 
 // ─── helpers (mirror decompress-tool.test.ts) ──────────────────────────────
@@ -417,8 +418,9 @@ test("remainingRangesHeader says stop below the minimum benefit, optional above 
   assert.match(small, /Stop compressing unless the user explicitly asks to fold these too; a general request to compress as much as possible is already met/);
   const large = remainingRangesHeader(nudge(40_000), config);
   assert.match(large, /^Remaining compressible ranges \(optional;.*all in one call/);
-  // Default bar on large windows: 20K, the same one nudges and idle compact use.
-  assert.match(remainingRangesHeader(nudge(6_000), { modelContextLimit: 872_000, nudge: {} }), /below the 20\.0K minimum benefit/);
+  // Fixed 1m preset bar: 20K, the same one nudges and idle compact use.
+  const preset = resolveConfig({}, 1_000_000);
+  assert.match(remainingRangesHeader(nudge(6_000), { modelContextLimit: preset.modelContextLimit, nudge: preset.nudge }), /below the 20\.0K minimum benefit/);
 });
 
 // The kernel's protected-zone warning read as a permanent ban: a real session

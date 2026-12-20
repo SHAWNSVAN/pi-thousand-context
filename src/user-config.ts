@@ -3,7 +3,7 @@ import { acpJsonFiles, userConfigPath } from "./config-dir.js";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import type { Prompts } from "acp-kernel";
-import type { AdapterConfig, CompressConfig, RepetitionGuardConfig } from "./config.js";
+import { isWindowPreset, type AdapterConfig, type CompressConfig, type RepetitionGuardConfig, type WindowPreset } from "./config.js";
 import type { PiPromptSections } from "./system-prompt.js";
 import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
@@ -11,13 +11,13 @@ import type { ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
 import { debug } from "./log.js";
 
-/** User-facing config keys (subset of AdapterConfig). Loaded from
- *  ~/.<CONFIG_DIR_NAME>/acp.json (global) and <cwd>/.<CONFIG_DIR_NAME>/acp.json
- *  (project-local overrides project-global). Project wins over global. */
+/** User-facing config keys (subset of AdapterConfig). Loaded only from
+ *  ~/.<CONFIG_DIR_NAME>/acp.json; project-local files are ignored. */
 export interface UserAcpConfig {
   enabled?: boolean;
   debug?: boolean;
   modelContextLimit?: number;
+  windowPreset?: WindowPreset;
   protectedTools?: string[];
   protectedLatestTools?: string[];
   neverPreserveRecentTools?: string[];
@@ -38,13 +38,12 @@ export interface UserAcpConfig {
   rules?: boolean;
 }
 
-/** Read global + project acp.json, project overrides global. Returns {} on any
- *  error (missing file, bad JSON) — never throws. Malformed-but-repairable
- *  files are salvaged with a loud warning instead of silently meaning "not
- *  disabled" / "no config" (#467). */
+/** Read the user-level acp.json. Returns {} on any error (missing file, bad
+ *  JSON) — never throws. Malformed-but-repairable files are salvaged with a
+ *  loud warning instead of silently meaning "not disabled" / "no config" (#467). */
 export async function loadUserConfig(cwd: string): Promise<UserAcpConfig> {
   const merged: UserAcpConfig = {};
-  for (const file of acpJsonFiles(cwd)) {
+  for (const file of acpJsonFiles()) {
     let raw: string;
     try {
       raw = await fs.readFile(file, "utf8");
@@ -128,7 +127,7 @@ function diagnoseJsonFailure(raw: string, err: unknown): string {
 }
 
 const KNOWN = new Set([
-  "enabled", "debug", "modelContextLimit",
+  "enabled", "debug", "modelContextLimit", "windowPreset",
   "protectedTools", "protectedLatestTools", "neverPreserveRecentTools", "preserveRecentTools",
   "preserveRecentMessages", "preserveRecentTokens",
   "compress", "throttleRetry", "idleCompact",
@@ -159,6 +158,15 @@ export function applyUserConfig(adapter: AdapterConfig, user: UserAcpConfig): Ad
     coreOverrides: adapter.coreOverrides,
     externalSystemPrompt: adapter.externalSystemPrompt,
   };
+  if ("windowPreset" in user) {
+    if (isWindowPreset(user.windowPreset)) {
+      result.windowPreset = user.windowPreset;
+    } else {
+      console.warn(`[bcp] acp.json "windowPreset" must be one of auto, 256k, 512k, 1m — ignoring the value`);
+      if (adapter.windowPreset !== undefined) result.windowPreset = adapter.windowPreset;
+      else delete result.windowPreset;
+    }
+  }
   // Recent-zone sizes: a hand-edited non-integer must not reach the kernel.
   for (const key of ["preserveRecentMessages", "preserveRecentTokens"] as const) {
     if (!(key in user)) continue;

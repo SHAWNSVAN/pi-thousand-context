@@ -687,7 +687,7 @@ export function clarifyProtectedWarning(warning: string): string {
  *  (the same bar that silences nudges and idle compact) it says to stop. */
 export function remainingRangesHeader(nudge: NudgeDecision | undefined, config: { modelContextLimit: number; nudge: { minPressureBenefitTokens?: number } }): string {
   const remaining = viableRanges(nudge?.compressibleRanges ?? []).reduce((sum, r) => sum + r.tokens, 0);
-  const minBenefit = config.nudge.minPressureBenefitTokens ?? (config.modelContextLimit >= 500_000 ? 20_000 : Math.max(5000, Math.round(config.modelContextLimit * 0.01)));
+  const minBenefit = config.nudge.minPressureBenefitTokens ?? Math.max(5000, Math.round(config.modelContextLimit * 0.01));
   if (remaining < minBenefit) {
     return `Remaining compressible content is small (~${formatK(remaining)} tokens, below the ${formatK(minBenefit)} minimum benefit): another compress call would re-send the history after its range uncached and cost more prompt cache than it saves. Stop compressing unless the user explicitly asks to fold these too; a general request to compress as much as possible is already met. Ranges, for reference only:`;
   }

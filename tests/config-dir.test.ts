@@ -8,7 +8,6 @@ test("config dir is Pi's .pi", () => {
   assert.equal(CONFIG_DIR_NAME, ".pi");
 });
 
-test("acpJsonFiles: global then project", () => {
-  const cwd = path.resolve("/work/project");
-  assert.deepEqual(acpJsonFiles(cwd), [path.join(homedir(), ".pi", "acp.json"), path.join(cwd, ".pi", "acp.json")]);
+test("acpJsonFiles: user-level only, project directory ignored", () => {
+  assert.deepEqual(acpJsonFiles(), [path.join(homedir(), ".pi", "acp.json")]);
 });

@@ -99,9 +99,9 @@ export interface AcpRuntime {
         enabled: boolean;
         keepRecent: number;
     };
-    /** Re-read ~/.<dir>/acp.json + <cwd>/<dir>/acp.json and re-derive the adapter
-     *  config when the contents change. Cheap no-op when unchanged. Called at
-     *  session_start and on every context event so config edits apply live. */
+    /** Re-read ~/.<dir>/acp.json and re-derive the adapter config when the
+     *  contents change. Cheap no-op when unchanged. Called at session_start and
+     *  on every context event so config edits apply live. */
     reloadConfig(cwd: string): Promise<void>;
     stateFor(ctx: ExtensionContext): Promise<{
         state: CompressionState;

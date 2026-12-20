@@ -3,8 +3,8 @@ import type { AdapterConfig } from "./config.js";
 import { type IdleCompactHandle } from "./idle-compact.js";
 import type { AcpRuntime } from "./runtime.js";
 /** `/acp-config`: TUI settings panel over the GLOBAL ~/.pi/acp.json. Values
- *  shown are the effective ones (project acp.json included); changes are
- *  written to the global file and applied at once via reloadConfig. */
+ *  shown are the effective ones; changes are written to the global file and
+ *  applied at once via reloadConfig. */
 export interface PanelScope {
     provider?: string;
     modelId?: string;

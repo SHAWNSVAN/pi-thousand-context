@@ -9,8 +9,8 @@ import { updateGlobalAcpConfig } from "./user-config.js";
 import { matchToolPattern } from "acp-kernel";
 
 /** `/acp-config`: TUI settings panel over the GLOBAL ~/.pi/acp.json. Values
- *  shown are the effective ones (project acp.json included); changes are
- *  written to the global file and applied at once via reloadConfig. */
+ *  shown are the effective ones; changes are written to the global file and
+ *  applied at once via reloadConfig. */
 
 export interface PanelScope {
   provider?: string;
@@ -413,7 +413,7 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
             const now = readPanelValue(runtime.adapter, id, scope);
             if (now !== value) {
               list.updateValue(id, now);
-              ctx.ui.notify(`[ACP] Saved to the global config, but the project .pi/acp.json or a hand-written pattern decides this setting; in effect: ${now}`, "warning");
+              ctx.ui.notify(`[ACP] Saved to the global config, but the effective value is ${now}`, "warning");
             }
             // Refresh this item (a typed value joins its cycle) and lock or unlock items that
             // depend on this switch (SettingsList holds these objects by reference).

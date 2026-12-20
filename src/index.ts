@@ -155,12 +155,12 @@ export default createAcpExtension();
 // so a disabled adapter must be detected here to register nothing at all —
 // no tools, no system prompt, no context transform, and no compaction-cancel,
 // leaving Pi's native context management in control (issue #250: models too
-// small to handle ACP). Project acp.json overrides global; only a literal
+// small to handle ACP). Only the user-level acp.json is read; only a literal
 // enabled:true/false counts; missing files mean "not disabled", while bad
 // files are repaired when possible and otherwise warned about loudly (#467).
 function userConfigDisabled(cwd: string): boolean {
   let disabled: boolean | undefined;
-  for (const file of acpJsonFiles(cwd)) {
+  for (const file of acpJsonFiles()) {
     let text: string;
     try {
       text = readFileSync(file, "utf8");

@@ -5,6 +5,8 @@ Only this fork's changes. Earlier history:
 
 ## Unreleased
 
+- changed: tuning is now three fixed window presets (`256k` / `512k` / `1m`) selected by the nearest standard window, with user-level `acp.json` `windowPreset` (`auto`, `256k`, `512k`, `1m`) to override. Replaces the single large-window switch; explicit compression overrides still win.
+- changed: project-local `.pi/acp.json` and `.pi/acp/packs` are no longer read; config and prompt packs are user-level only (`~/.pi/acp.json`, `~/.pi/acp/packs`).
 - feat: prefix-shape cache-miss attribution in the `acp_cache` report — per-turn short hashes of system prompt, active tool set, and fold-block state, diffed against the previous turn, so the report's residual miss can be told apart as a named wire rewrite (system/tools/history changed) vs TTL/upstream eviction. Diagnostics only; no prompt or tool-surface change.
 
 ## 0.6.0 (2026-12-16)

@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateConfig } from "acp-kernel";
-import { resolveConfig, resolveCompress, mergeCompress, resolveRepetitionGuard, REPETITION_GUARD_DEFAULTS, type AdapterConfig } from "../src/config.js";
+import {
+  resolveConfig,
+  resolveCompress,
+  mergeCompress,
+  resolveRepetitionGuard,
+  REPETITION_GUARD_DEFAULTS,
+  selectWindowTier,
+  type AdapterConfig,
+} from "../src/config.js";
 
 const EMPTY: AdapterConfig = {};
 
@@ -58,9 +66,106 @@ test("resolveConfig defaults are retuned for 1M windows when no compress overrid
   assert.equal(cfg.nudge.minPressureBenefitTokens, 20_000);
   assert.equal(cfg.preserveRecentMessages, 20);
   assert.equal(cfg.preserveRecentTokens, 50_000);
+  assert.deepEqual(cfg.preserveRecentTools, ["read"]);
   assert.equal(cfg.compress.minCompressRange, 20_000);
   assert.equal(cfg.compress.maxSummaryLength, 60_000);
   assert.equal((cfg.nudge as unknown as Record<string, unknown>).minNudgeUsagePct, 0.40);
+});
+
+test("resolveConfig selects the fixed 512k preset", () => {
+  const cfg = resolveConfig(EMPTY, 512_000);
+  assert.equal(cfg.nudge.maxContextLimitPct, 0.70);
+  assert.equal(cfg.nudge.emergencyThresholdPct, 0.90);
+  assert.equal(cfg.truncate.threshold, 0.90);
+  assert.equal(cfg.nudge.growthFloor, 100_000);
+  assert.equal(cfg.nudge.growthCap, 100_000);
+  assert.equal(cfg.nudge.minPressureBenefitTokens, 10_000);
+  assert.equal(cfg.preserveRecentMessages, 12);
+  assert.equal(cfg.preserveRecentTokens, 25_000);
+  assert.deepEqual(cfg.preserveRecentTools, ["read"]);
+  assert.equal(cfg.compress.minCompressRange, 10_000);
+  assert.equal(cfg.compress.maxSummaryLength, 30_000);
+  assert.equal((cfg.nudge as unknown as Record<string, unknown>).minNudgeUsagePct, 0.20);
+});
+
+test("resolveConfig selects the fixed 256k preset matching upstream defaults", () => {
+  const cfg = resolveConfig(EMPTY, 256_000);
+  assert.equal(cfg.nudge.maxContextLimitPct, 0.75);
+  assert.equal(cfg.nudge.emergencyThresholdPct, 0.95);
+  assert.equal(cfg.truncate.threshold, 0.95);
+  assert.equal(cfg.nudge.growthFloor, 50_000);
+  assert.equal(cfg.nudge.growthCap, 50_000);
+  assert.equal(cfg.nudge.minPressureBenefitTokens, undefined);
+  assert.equal(cfg.preserveRecentMessages, 5);
+  assert.equal(cfg.preserveRecentTokens, 5_000);
+  assert.equal(cfg.preserveRecentTools, undefined);
+  assert.equal(cfg.compress.minCompressRange, 5_000);
+  assert.equal(cfg.compress.maxSummaryLength, 20_000);
+  assert.equal((cfg.nudge as unknown as Record<string, unknown>).minNudgeUsagePct, 0);
+});
+
+test("selectWindowTier picks the nearest fixed tier deterministically", () => {
+  assert.equal(selectWindowTier(983_000), "1m");
+  assert.equal(selectWindowTier(512_000), "512k");
+  assert.equal(selectWindowTier(256_000), "256k");
+  assert.equal(selectWindowTier(200_000), "256k");
+  assert.equal(selectWindowTier(32_000), "256k");
+  assert.equal(selectWindowTier(1_000_000), "1m");
+});
+
+test("resolveConfig auto tier selection follows the effective window", () => {
+  const pct = (limit: number) => resolveConfig(EMPTY, limit).nudge.maxContextLimitPct;
+  assert.equal(pct(983_000), 0.65, "983K-class selects 1m");
+  assert.equal(pct(512_000), 0.70, "512K-class selects 512k");
+  assert.equal(pct(256_000), 0.75, "256K-class selects 256k");
+  assert.equal(pct(200_000), 0.75, "200K-class selects 256k");
+  assert.equal(pct(32_000), 0.75, "32K-class selects 256k");
+  assert.equal(resolveConfig({ windowPreset: "auto" }, 983_000).nudge.maxContextLimitPct, 0.65);
+});
+
+test("resolveConfig manual windowPreset override selects the fixed tier regardless of live window", () => {
+  assert.equal(resolveConfig({ windowPreset: "1m" }, 256_000).nudge.maxContextLimitPct, 0.65);
+  assert.equal(resolveConfig({ windowPreset: "512k" }, 1_000_000).nudge.maxContextLimitPct, 0.70);
+  assert.equal(resolveConfig({ windowPreset: "256k" }, 1_000_000).nudge.maxContextLimitPct, 0.75);
+});
+
+test("resolveConfig invalid windowPreset warns and falls back to automatic selection", () => {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const cfg = resolveConfig({ windowPreset: "bogus" } as unknown as AdapterConfig, 512_000);
+    assert.equal(cfg.nudge.maxContextLimitPct, 0.70);
+    assert.ok(warnings.some((w) => w.includes("windowPreset")), "invalid preset warns");
+  } finally {
+    console.warn = original;
+  }
+});
+
+test("resolveConfig explicit acp.json compression overrides win over tier defaults", () => {
+  const cfg = resolveConfig({
+    windowPreset: "512k",
+    preserveRecentMessages: 7,
+    preserveRecentTokens: 9_000,
+    preserveRecentTools: ["bash"],
+    compress: {
+      minNudgeUsagePct: "25%",
+      maxContextLimit: "60%",
+      emergencyThresholdPercent: "80%",
+      nudgeGrowthTokens: 40_000,
+      minPressureBenefitTokens: 4_000,
+    },
+  }, 512_000);
+  assert.equal((cfg.nudge as unknown as Record<string, unknown>).minNudgeUsagePct, 0.25);
+  assert.equal(cfg.nudge.maxContextLimitPct, 0.60);
+  assert.equal(cfg.nudge.emergencyThresholdPct, 0.80);
+  assert.equal(cfg.truncate.threshold, 0.80);
+  assert.equal(cfg.nudge.growthFloor, 40_000);
+  assert.equal(cfg.nudge.growthCap, 40_000);
+  assert.equal(cfg.nudge.minPressureBenefitTokens, 4_000);
+  assert.equal(cfg.preserveRecentMessages, 7);
+  assert.equal(cfg.preserveRecentTokens, 9_000);
+  assert.deepEqual(cfg.preserveRecentTools, ["bash"]);
 });
 
 test("resolveConfig maps compress.minNudgeUsagePct (ratio and percent string)", () => {

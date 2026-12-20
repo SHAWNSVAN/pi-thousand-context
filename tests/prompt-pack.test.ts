@@ -30,6 +30,19 @@ function adapter(compress?: AdapterConfig["compress"]): AdapterConfig {
   return { ...(compress ? { compress } : {}) };
 }
 
+type HomeEnv = { HOME: string | undefined; USERPROFILE: string | undefined };
+function snapshotHome(): HomeEnv {
+  return { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+}
+function setHome(dir: string): void {
+  process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
+}
+function restoreHome(env: HomeEnv): void {
+  process.env.HOME = env.HOME;
+  process.env.USERPROFILE = env.USERPROFILE;
+}
+
 function leanPiSections(): Record<string, unknown> {
   const raw = leanPack.surface.adapters?.pi;
   const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -116,8 +129,10 @@ test("resolvePackName walks the three compress levels, model wins", () => {
   assert.equal(resolvePackName(c), "lean");
 });
 
-test("resolveActivePack: default pack for no selection; project file discovered; project shadows builtin; filename is identity", async () => {
+test("resolveActivePack: default pack for no selection; user file discovered; user shadows builtin; filename is identity", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-pack-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     assert.equal(resolveActivePack(adapter(), dir).name, "default");
     assert.deepEqual(resolveActivePack(adapter(), dir).surface, {});
@@ -141,7 +156,29 @@ test("resolveActivePack: default pack for no selection; project file discovered;
 
     assert.equal(resolveActivePack(adapter({ promptPack: "no-such-pack" }), dir).name, "default");
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("project .pi/acp/packs is ignored; user-level packs still load", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "acp-pack-home-"));
+  const project = await mkdtemp(path.join(tmpdir(), "acp-pack-project-"));
+  const savedHome = snapshotHome();
+  setHome(home);
+  try {
+    await mkdir(path.join(project, ".pi/acp/packs"), { recursive: true });
+    await writeFile(path.join(project, ".pi/acp/packs/project-pack.json"), JSON.stringify({ name: "project-pack" }), "utf8");
+    assert.equal(resolveActivePack(adapter({ promptPack: "project-pack" }), project).name, "default");
+    assert.equal(packResolver(project).resolve("project-pack"), null);
+
+    await mkdir(path.join(home, ".pi/acp/packs"), { recursive: true });
+    await writeFile(path.join(home, ".pi/acp/packs/user-pack.json"), JSON.stringify({ name: "user-pack" }), "utf8");
+    assert.equal(resolveActivePack(adapter({ promptPack: "user-pack" }), project).name, "user-pack");
+  } finally {
+    restoreHome(savedHome);
+    await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
   }
 });
 
@@ -224,6 +261,8 @@ test("piAdapterSurface pass-through: every kernel-shipped tri-state value on a p
 
 test("readToolSurfaceWithPacks applies base pack under inline (per-field, per-param)", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-toolsurf-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     await mkdir(path.join(dir, ".pi"), { recursive: true });
     await writeFile(
@@ -244,11 +283,12 @@ test("readToolSurfaceWithPacks applies base pack under inline (per-field, per-pa
     assert.deepEqual(out.compress?.promptGuidelines, []);
     assert.equal(out.decompress?.promptSnippet, "");
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("readToolSurfaceWithPacks: home config fills, cwd config wins", async () => {
+test("readToolSurfaceWithPacks: home config fills, cwd config ignored", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "acp-home-"));
   const dir = await mkdtemp(path.join(tmpdir(), "acp-cwd-"));
   const oldHome = process.env.HOME;
@@ -267,8 +307,8 @@ test("readToolSurfaceWithPacks: home config fills, cwd config wins", async () =>
 
     await writeFile(path.join(dir, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { description: "CWD DESC" } } }), "utf8");
     out = readToolSurfaceWithPacks(dir);
-    assert.equal(out.compress?.description, "CWD DESC");
-    assert.equal(out.compress?.promptSnippet, undefined);
+    assert.equal(out.compress?.description, "HOME DESC", "project acp.json is ignored");
+    assert.equal(out.compress?.promptSnippet, "home-snip");
   } finally {
     if (oldHome === undefined) delete process.env.HOME;
     else process.env.HOME = oldHome;
@@ -299,6 +339,8 @@ function wireBeforeAgentStart(adapter: AdapterConfig): BeforeAgentStartHandler {
 
 test("before_agent_start applies pack prompts per model and resets to defaults when switching away", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-pack-wire-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     await mkdir(path.join(dir, ".pi/acp/packs"), { recursive: true });
     await writeFile(
@@ -321,12 +363,15 @@ test("before_agent_start applies pack prompts per model and resets to defaults w
     assert.ok(!reset.systemPrompt.includes("PACK PHILO RULE"), "switching to a model without the pack must drop its rules");
     assert.ok(reset.systemPrompt.includes(defaultPhilo), "kernel default rules restored after switch-away");
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("custom PackSource prepended to the chain wins over files and builtins (installer pattern)", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-packsrc-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     await mkdir(path.join(dir, ".pi/acp/packs"), { recursive: true });
     await writeFile(path.join(dir, ".pi/acp/packs/lean.json"), JSON.stringify({ name: "lean", promptSections: { acpTags: "FILE LEAN" } }), "utf8");
@@ -341,7 +386,7 @@ test("custom PackSource prepended to the chain wins over files and builtins (ins
         return [managedPack];
       },
     };
-    const resolver = createPackResolver([managed, ...defaultPackSources(dir)]);
+    const resolver = createPackResolver([managed, ...defaultPackSources()]);
 
     assert.equal(resolver.resolve("team-pack")?.source, "managed:team-pack");
     assert.equal(resolver.resolve("nope"), null);
@@ -353,12 +398,15 @@ test("custom PackSource prepended to the chain wins over files and builtins (ins
     assert.ok(names.some((n) => n.startsWith("lean@file:")));
     assert.ok(names.some((n) => n.startsWith("default@builtin:")));
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("before_agent_start risk-gates pack prompts without acknowledgePromptsRisk", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-pack-gate-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     await mkdir(path.join(dir, ".pi/acp/packs"), { recursive: true });
     await writeFile(
@@ -374,6 +422,7 @@ test("before_agent_start risk-gates pack prompts without acknowledgePromptsRisk"
     assert.ok(!result.systemPrompt.includes("GATED PHILO RULE"), "ungated pack prompts are dropped");
     assert.ok(result.systemPrompt.includes(defaultPrompts.compressPhilosophy.slice(0, 40)), "defaults stay in force");
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -420,8 +469,10 @@ test("resolveSurfaceMeta reports default when no pack is selected", async () => 
   assert.equal(meta.host.startsWith("billion-context-pi "), true);
 });
 
-test("resolveSurfaceMeta names a resolvable project pack and its version", async () => {
+test("resolveSurfaceMeta names a resolvable user pack and its version", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "acp-surface-meta-"));
+  const savedHome = snapshotHome();
+  setHome(dir);
   try {
     await mkdir(path.join(dir, ".pi/acp/packs"), { recursive: true });
     await writeFile(
@@ -434,6 +485,7 @@ test("resolveSurfaceMeta names a resolvable project pack and its version", async
     assert.equal(meta.pack, "versioned");
     assert.equal(meta.packVersion, "2.1.0");
   } finally {
+    restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
   }
 });

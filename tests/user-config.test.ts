@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { loadUserConfig, applyUserConfig } from "../src/user-config.js";
+import { loadUserConfig, applyUserConfig, type UserAcpConfig } from "../src/user-config.js";
 import type { AdapterConfig } from "../src/config.js";
+import { createRuntime } from "../src/runtime.js";
 
 const CONFIG_DIR_NAME = ".pi";
 
@@ -32,6 +33,19 @@ function restoreHome(env: HomeEnv): void {
   process.env.USERPROFILE = env.USERPROFILE;
 }
 
+async function loadHomeConfig(data: object): Promise<UserAcpConfig> {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "acp-home-cfg-"));
+  const saved = snapshotHome();
+  setHome(home);
+  try {
+    await writeConfig(home, data);
+    return await loadUserConfig(home);
+  } finally {
+    restoreHome(saved);
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}
+
 let savedHome: HomeEnv;
 let hookHome: string;
 
@@ -54,6 +68,24 @@ test("loadUserConfig returns empty object when no config files exist", async () 
   await fs.rm(cwd, { recursive: true, force: true });
 });
 
+test("empty home and project directories load and run with no project files", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "acp-empty-home-"));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "acp-empty-cwd-"));
+  const saved = snapshotHome();
+  setHome(home);
+  try {
+    assert.deepEqual(await loadUserConfig(cwd), {});
+    const runtime = createRuntime({});
+    await runtime.reloadConfig(cwd);
+    assert.equal(runtime.adapter.windowPreset, undefined);
+    assert.equal(runtime.adapter.modelContextLimit, undefined);
+  } finally {
+    restoreHome(saved);
+    await fs.rm(home, { recursive: true, force: true });
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("loadUserConfig reads global config from home directory", async () => {
   const tmpCwd = path.join(os.tmpdir(), `acp-test-cwd-${Date.now()}`);
   const tmpHome = path.join(os.tmpdir(), `acp-test-home-${Date.now()}`);
@@ -73,22 +105,25 @@ test("loadUserConfig reads global config from home directory", async () => {
   }
 });
 
-test("loadUserConfig reads project config from cwd", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-project-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  await writeConfig(tmpDir, { modelContextLimit: 100_000, delegate: false, displayUsage: "merged", delegatePrompt: "D" });
+test("loadUserConfig ignores project cwd config", async () => {
+  const tmpCwd = path.join(os.tmpdir(), `acp-test-project-${Date.now()}`);
+  const tmpHome = path.join(os.tmpdir(), `acp-test-project-home-${Date.now()}`);
+  await fs.mkdir(tmpCwd, { recursive: true });
+  await fs.mkdir(tmpHome, { recursive: true });
+  const savedHome = snapshotHome();
+  setHome(tmpHome);
   try {
-    const config = await loadUserConfig(tmpDir);
-    assert.equal(config.modelContextLimit, 100_000);
-    for (const k of ["delegate", "displayUsage", "delegatePrompt"]) {
-      assert.equal((config as Record<string, unknown>)[k], undefined, `removed ${k} key is ignored`);
-    }
+    await writeConfig(tmpCwd, { modelContextLimit: 100_000, delegate: false, displayUsage: "merged", delegatePrompt: "D" });
+    const config = await loadUserConfig(tmpCwd);
+    assert.deepEqual(config, {}, "project .pi/acp.json is never read");
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    restoreHome(savedHome);
+    await fs.rm(tmpCwd, { recursive: true, force: true });
+    await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
 
-test("loadUserConfig project config overrides global config", async () => {
+test("loadUserConfig project config does not override global config", async () => {
   const tmpCwd = path.join(os.tmpdir(), `acp-test-override-cwd-${Date.now()}`);
   const tmpHome = path.join(os.tmpdir(), `acp-test-override-home-${Date.now()}`);
   await fs.mkdir(tmpCwd, { recursive: true });
@@ -99,7 +134,7 @@ test("loadUserConfig project config overrides global config", async () => {
     await writeConfig(tmpHome, { debug: true, modelContextLimit: 200_000 });
     await writeConfig(tmpCwd, { debug: false });
     const config = await loadUserConfig(tmpCwd);
-    assert.equal(config.debug, false, "project debug overrides global");
+    assert.equal(config.debug, true, "project debug is ignored");
     assert.equal(config.modelContextLimit, 200_000, "global modelContextLimit preserved");
   } finally {
     restoreHome(savedHome);
@@ -109,56 +144,42 @@ test("loadUserConfig project config overrides global config", async () => {
 });
 
 test("loadUserConfig reads outputHeadroomMaxPct (ratio and percent string)", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-headroom-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  await writeConfig(tmpDir, { outputHeadroomMaxPct: "15%" });
-  try {
-    const config = await loadUserConfig(tmpDir);
-    assert.equal(config.outputHeadroomMaxPct, "15%", "percent string kept verbatim for parsePercent");
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ outputHeadroomMaxPct: "15%" });
+  assert.equal(config.outputHeadroomMaxPct, "15%", "percent string kept verbatim for parsePercent");
 });
 
 test("loadUserConfig reads rules (boolean survives pickKnown)", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-rules-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  await writeConfig(tmpDir, { rules: true, unknownKey: "nope" });
-  try {
-    const config = await loadUserConfig(tmpDir);
-    assert.equal(config.rules, true, "rules is a known key");
-    assert.equal((config as Record<string, unknown>).unknownKey, undefined, "unknown keys still filtered");
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ rules: true, unknownKey: "nope" });
+  assert.equal(config.rules, true, "rules is a known key");
+  assert.equal((config as Record<string, unknown>).unknownKey, undefined, "unknown keys still filtered");
 });
 
 test("loadUserConfig ignores unknown keys", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-unknown-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  await writeConfig(tmpDir, { debug: true, unknownKey: "should be ignored", anotherUnknown: 123 });
-  try {
-    const config = await loadUserConfig(tmpDir);
-    assert.equal(config.debug, true);
-    assert.equal((config as Record<string, unknown>).unknownKey, undefined, "unknown keys filtered");
-    assert.equal((config as Record<string, unknown>).anotherUnknown, undefined, "unknown keys filtered");
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ debug: true, unknownKey: "should be ignored", anotherUnknown: 123 });
+  assert.equal(config.debug, true);
+  assert.equal((config as Record<string, unknown>).unknownKey, undefined, "unknown keys filtered");
+  assert.equal((config as Record<string, unknown>).anotherUnknown, undefined, "unknown keys filtered");
 });
 
 test("loadUserConfig handles bad JSON gracefully", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-badjson-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  const cfgDir = path.join(tmpDir, CONFIG_DIR_NAME);
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "acp-badjson-home-"));
+  const saved = snapshotHome();
+  setHome(home);
+  const cfgDir = path.join(home, CONFIG_DIR_NAME);
   await fs.mkdir(cfgDir, { recursive: true });
   await fs.writeFile(path.join(cfgDir, "acp.json"), "{ bad json }", "utf8");
   try {
-    const config = await loadUserConfig(tmpDir);
+    const config = await loadUserConfig(home);
     assert.deepEqual(config, {}, "bad JSON returns empty config");
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    restoreHome(saved);
+    await fs.rm(home, { recursive: true, force: true });
   }
+});
+
+test("loadUserConfig accepts windowPreset override", async () => {
+  const config = await loadHomeConfig({ windowPreset: "512k" });
+  assert.equal(config.windowPreset, "512k");
 });
 
 test("applyUserConfig merges user config onto adapter config", () => {
@@ -225,29 +246,15 @@ test("applyUserConfig supports all user config keys", () => {
 });
 
 test("loadUserConfig drops removed keys silently", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-drop-keys-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  try {
-    await writeConfig(tmpDir, { toolBashDefaultTimeout: 120, toolOutputMaxBytes: 50_000 } as never);
-    const config = await loadUserConfig(tmpDir);
-    assert.equal((config as Record<string, unknown>).toolBashDefaultTimeout, undefined);
-    assert.equal((config as Record<string, unknown>).toolOutputMaxBytes, undefined);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ toolBashDefaultTimeout: 120, toolOutputMaxBytes: 50_000 });
+  assert.equal((config as Record<string, unknown>).toolBashDefaultTimeout, undefined);
+  assert.equal((config as Record<string, unknown>).toolOutputMaxBytes, undefined);
 });
 
 test("loadUserConfig picks up protection keys from acp.json", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-protect-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  try {
-    await writeConfig(tmpDir, { protectedTools: ["skill"], protectedLatestTools: ["read_*"] });
-    const config = await loadUserConfig(tmpDir);
-    assert.deepEqual(config.protectedTools, ["skill"]);
-    assert.deepEqual(config.protectedLatestTools, ["read_*"]);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ protectedTools: ["skill"], protectedLatestTools: ["read_*"] });
+  assert.deepEqual(config.protectedTools, ["skill"]);
+  assert.deepEqual(config.protectedLatestTools, ["read_*"]);
 });
 
 test("applyUserConfig lets user protection keys override adapter values", () => {
@@ -273,6 +280,8 @@ test("applyUserConfig trims protection entries", () => {
 test("malformed protection values in acp.json warn and fall back instead of failing", async () => {
   const tmpDir = path.join(os.tmpdir(), `acp-test-badprotect-${Date.now()}`);
   await fs.mkdir(tmpDir, { recursive: true });
+  const savedHome = snapshotHome();
+  setHome(tmpDir);
   try {
     for (const body of [
       '{ "protectedTools": "skill" }',
@@ -291,6 +300,7 @@ test("malformed protection values in acp.json warn and fall back instead of fail
       assert.deepEqual(result.protectedLatestTools, ["fallback*"], `malformed ${body} leaves other key untouched`);
     }
   } finally {
+    restoreHome(savedHome);
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -298,15 +308,8 @@ test("malformed protection values in acp.json warn and fall back instead of fail
 // --- neverPreserveRecentTools (empty array is a VALID escape hatch) ---------
 
 test("loadUserConfig picks up neverPreserveRecentTools from acp.json", async () => {
-  const tmpDir = path.join(os.tmpdir(), `acp-test-npr-${Date.now()}`);
-  await fs.mkdir(tmpDir, { recursive: true });
-  try {
-    await writeConfig(tmpDir, { neverPreserveRecentTools: ["decompress", "search_context", "bash"] });
-    const config = await loadUserConfig(tmpDir);
-    assert.deepEqual(config.neverPreserveRecentTools, ["decompress", "search_context", "bash"]);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
+  const config = await loadHomeConfig({ neverPreserveRecentTools: ["decompress", "search_context", "bash"] });
+  assert.deepEqual(config.neverPreserveRecentTools, ["decompress", "search_context", "bash"]);
 });
 
 test("applyUserConfig accepts an EMPTY neverPreserveRecentTools array (unlike the protection keys)", () => {
@@ -351,4 +354,46 @@ test("applyUserConfig keeps the adapter preserveRecentTools when the user value 
   const result = applyUserConfig({ preserveRecentTools: ["read"] }, { preserveRecentTools: [42] });
   assert.deepEqual(result.preserveRecentTools, ["read"]);
   assert.equal(applyUserConfig({}, { preserveRecentTools: "read" }).preserveRecentTools, undefined);
+});
+
+test("applyUserConfig accepts windowPreset and lets user override adapter", () => {
+  for (const value of ["auto", "256k", "512k", "1m"] as const) {
+    const result = applyUserConfig({ windowPreset: "1m" }, { windowPreset: value });
+    assert.equal(result.windowPreset, value);
+  }
+});
+
+test("applyUserConfig warns and falls back to auto for invalid windowPreset", () => {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const result = applyUserConfig({}, { windowPreset: "bogus" } as unknown as UserAcpConfig);
+    assert.equal(result.windowPreset, undefined, "no adapter override -> automatic tier selection");
+    assert.ok(warnings.some((w) => w.includes("windowPreset")), "invalid value warns");
+  } finally {
+    console.warn = original;
+  }
+});
+
+test("runtime reloadConfig reads only user-level acp.json and ignores project config", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "acp-reload-home-"));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "acp-reload-cwd-"));
+  const saved = snapshotHome();
+  setHome(home);
+  try {
+    await writeConfig(home, { windowPreset: "512k" });
+    await writeConfig(cwd, { windowPreset: "1m" });
+    const runtime = createRuntime({});
+    await runtime.reloadConfig(cwd);
+    assert.equal(runtime.adapter.windowPreset, "512k", "user config applies, project ignored");
+
+    await writeConfig(home, { windowPreset: "256k" });
+    await runtime.reloadConfig(cwd);
+    assert.equal(runtime.adapter.windowPreset, "256k", "reload picks up updated user config");
+  } finally {
+    restoreHome(saved);
+    await fs.rm(home, { recursive: true, force: true });
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
 });

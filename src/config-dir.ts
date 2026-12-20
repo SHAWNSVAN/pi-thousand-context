@@ -10,7 +10,7 @@ export function userConfigPath(root: string, ...segments: string[]): string {
   return path.join(root, CONFIG_DIR_NAME, ...segments);
 }
 
-/** Global then project acp.json; later entries override earlier ones. */
-export function acpJsonFiles(cwd: string): string[] {
-  return [userConfigPath(homedir(), "acp.json"), userConfigPath(cwd, "acp.json")];
+/** User-level acp.json only; project-local files are ignored. */
+export function acpJsonFiles(): string[] {
+  return [userConfigPath(homedir(), "acp.json")];
 }

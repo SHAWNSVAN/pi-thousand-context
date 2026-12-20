@@ -1,17 +1,17 @@
 import type { Prompts } from "acp-kernel";
-import type { AdapterConfig, CompressConfig, RepetitionGuardConfig } from "./config.js";
+import { type AdapterConfig, type CompressConfig, type RepetitionGuardConfig, type WindowPreset } from "./config.js";
 import type { PiPromptSections } from "./system-prompt.js";
 import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
 import type { ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
-/** User-facing config keys (subset of AdapterConfig). Loaded from
- *  ~/.<CONFIG_DIR_NAME>/acp.json (global) and <cwd>/.<CONFIG_DIR_NAME>/acp.json
- *  (project-local overrides project-global). Project wins over global. */
+/** User-facing config keys (subset of AdapterConfig). Loaded only from
+ *  ~/.<CONFIG_DIR_NAME>/acp.json; project-local files are ignored. */
 export interface UserAcpConfig {
     enabled?: boolean;
     debug?: boolean;
     modelContextLimit?: number;
+    windowPreset?: WindowPreset;
     protectedTools?: string[];
     protectedLatestTools?: string[];
     neverPreserveRecentTools?: string[];
@@ -31,10 +31,9 @@ export interface UserAcpConfig {
     toolPrompts?: ToolPromptsConfig;
     rules?: boolean;
 }
-/** Read global + project acp.json, project overrides global. Returns {} on any
- *  error (missing file, bad JSON) — never throws. Malformed-but-repairable
- *  files are salvaged with a loud warning instead of silently meaning "not
- *  disabled" / "no config" (#467). */
+/** Read the user-level acp.json. Returns {} on any error (missing file, bad
+ *  JSON) — never throws. Malformed-but-repairable files are salvaged with a
+ *  loud warning instead of silently meaning "not disabled" / "no config" (#467). */
 export declare function loadUserConfig(cwd: string): Promise<UserAcpConfig>;
 export interface AcpJsonParse {
     status: "ok" | "repaired" | "failed";

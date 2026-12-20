@@ -194,19 +194,35 @@ test("enabled:false (adapter config) registers nothing — Pi native compaction 
   assert.equal(handlers.size, 0, "no event handlers wired");
 });
 
-test("enabled:false in project acp.json disables the adapter", () => {
-  const dir = mkdtempSync(join(tmpdir(), "bcp-loop-disabled-"));
+test("enabled:false in user acp.json disables the adapter; project acp.json is ignored", () => {
+  const home = mkdtempSync(join(tmpdir(), "bcp-loop-disabled-"));
+  const dir = mkdtempSync(join(tmpdir(), "bcp-loop-project-"));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  mkdirSync(join(home, ".pi"));
   mkdirSync(join(dir, ".pi"));
   writeFileSync(join(dir, ".pi", "acp.json"), JSON.stringify({ enabled: false }));
   const cwd = process.cwd();
   process.chdir(dir);
   try {
-    const { api, handlers } = captureApi();
-    createAcpExtension({ modelContextLimit: 200_000 })(api as any);
-    assert.equal(api.tools.length, 0, "no tools registered");
-    assert.equal(handlers.size, 0, "no event handlers wired");
+    const projectOnly = captureApi();
+    createAcpExtension({ modelContextLimit: 200_000 })(projectOnly.api as any);
+    assert.ok(projectOnly.api.tools.length > 0, "project acp.json does not disable the adapter");
+
+    writeFileSync(join(home, ".pi", "acp.json"), JSON.stringify({ enabled: false }));
+    const userDisabled = captureApi();
+    createAcpExtension({ modelContextLimit: 200_000 })(userDisabled.api as any);
+    assert.equal(userDisabled.api.tools.length, 0, "user acp.json disables the adapter");
+    assert.equal(userDisabled.handlers.size, 0, "no event handlers wired");
   } finally {
     process.chdir(cwd);
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });

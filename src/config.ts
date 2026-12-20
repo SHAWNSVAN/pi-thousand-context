@@ -134,6 +134,9 @@ export interface AdapterConfig {
   /** When omitted, the adapter reads `ctx.model.contextWindow` live each turn.
    *  Set explicitly for tests/headless runs. */
   modelContextLimit?: number;
+  /** Fixed window-size tuning preset. "auto" (or omitted) picks the nearest
+   *  of 256k/512k/1m from the effective context window. */
+  windowPreset?: WindowPreset;
   /** Tool-name patterns (glob suffix allowed) whose EVERY call+result pair is
    *  hard-excluded from compression — matching refs render as BLOCKED in every
    *  view. Default: none. Intended for low-frequency high-value tools whose
@@ -332,13 +335,103 @@ export function resolveCompress(
   return mergeCompress(compress, prov, model);
 }
 
-export const DEFAULT_PRESERVE_RECENT_MESSAGES = 20;
-export const DEFAULT_PRESERVE_RECENT_TOKENS = 50_000;
-/** Default hard floor for soft nudges (see CompressSettings.minNudgeUsagePct). */
-export const DEFAULT_MIN_NUDGE_USAGE_PCT = 0.40;
-/** Windows at or above this size get the 1M-retuned defaults below; smaller
- *  windows keep the kernel defaults they were tuned for. */
-export const LARGE_WINDOW_TOKENS = 500_000;
+export const WINDOW_PRESET_VALUES = ["auto", "256k", "512k", "1m"] as const;
+export type WindowPreset = (typeof WINDOW_PRESET_VALUES)[number];
+export const FIXED_WINDOW_PRESETS = ["256k", "512k", "1m"] as const;
+export type FixedWindowPreset = (typeof FIXED_WINDOW_PRESETS)[number];
+
+export function isWindowPreset(v: unknown): v is WindowPreset {
+  return typeof v === "string" && (WINDOW_PRESET_VALUES as readonly string[]).includes(v);
+}
+
+export interface WindowTierPreset {
+  tokens: number;
+  minNudgeUsagePct: number;
+  maxContextLimitPct: number;
+  emergencyThresholdPct: number;
+  growthTokens: number;
+  minPressureBenefitTokens?: number;
+  preserveRecentMessages: number;
+  preserveRecentTokens: number;
+  preserveRecentTools?: string[];
+  minCompressRange: number;
+  maxSummaryLength: number;
+  truncateThreshold: number;
+}
+
+export const WINDOW_TIER_PRESETS: Record<FixedWindowPreset, WindowTierPreset> = {
+  "256k": {
+    tokens: 256_000,
+    minNudgeUsagePct: 0,
+    maxContextLimitPct: 0.75,
+    emergencyThresholdPct: 0.95,
+    growthTokens: 50_000,
+    preserveRecentMessages: 5,
+    preserveRecentTokens: 5_000,
+    minCompressRange: 5_000,
+    maxSummaryLength: 20_000,
+    truncateThreshold: 0.95,
+  },
+  "512k": {
+    tokens: 512_000,
+    minNudgeUsagePct: 0.20,
+    maxContextLimitPct: 0.70,
+    emergencyThresholdPct: 0.90,
+    growthTokens: 100_000,
+    minPressureBenefitTokens: 10_000,
+    preserveRecentMessages: 12,
+    preserveRecentTokens: 25_000,
+    preserveRecentTools: ["read"],
+    minCompressRange: 10_000,
+    maxSummaryLength: 30_000,
+    truncateThreshold: 0.90,
+  },
+  "1m": {
+    tokens: 1_000_000,
+    minNudgeUsagePct: 0.40,
+    maxContextLimitPct: 0.65,
+    emergencyThresholdPct: 0.85,
+    growthTokens: 150_000,
+    minPressureBenefitTokens: 20_000,
+    preserveRecentMessages: 20,
+    preserveRecentTokens: 50_000,
+    preserveRecentTools: ["read"],
+    minCompressRange: 20_000,
+    maxSummaryLength: 60_000,
+    truncateThreshold: 0.85,
+  },
+};
+
+export const DEFAULT_PRESERVE_RECENT_MESSAGES = WINDOW_TIER_PRESETS["1m"].preserveRecentMessages;
+export const DEFAULT_PRESERVE_RECENT_TOKENS = WINDOW_TIER_PRESETS["1m"].preserveRecentTokens;
+/** Default hard floor for soft nudges on the 1M preset. */
+export const DEFAULT_MIN_NUDGE_USAGE_PCT = WINDOW_TIER_PRESETS["1m"].minNudgeUsagePct;
+
+const WINDOW_TIER_ORDER: readonly { preset: FixedWindowPreset; tokens: number }[] = FIXED_WINDOW_PRESETS.map((preset) => ({
+  preset,
+  tokens: WINDOW_TIER_PRESETS[preset].tokens,
+}));
+
+/** Nearest of 256k/512k/1m; ties resolve to the lower tier. */
+export function selectWindowTier(limit: number): FixedWindowPreset {
+  let best = WINDOW_TIER_ORDER[0]!;
+  let bestDiff = Math.abs(limit - best.tokens);
+  for (const tier of WINDOW_TIER_ORDER.slice(1)) {
+    const diff = Math.abs(limit - tier.tokens);
+    if (diff < bestDiff) {
+      best = tier;
+      bestDiff = diff;
+    }
+  }
+  return best.preset;
+}
+
+export function resolveWindowTier(windowPreset: unknown, limit: number): FixedWindowPreset {
+  if (windowPreset === undefined || windowPreset === "auto") return selectWindowTier(limit);
+  if (windowPreset === "256k" || windowPreset === "512k" || windowPreset === "1m") return windowPreset;
+  console.warn(`[bcp] invalid windowPreset ${JSON.stringify(windowPreset)} — falling back to automatic tier selection`);
+  return selectWindowTier(limit);
+}
 
 export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string): Config {
   const envLimit = process.env.ACP_MODEL_CONTEXT_LIMIT;
@@ -352,6 +445,7 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
         : liveContextLimit > 0
           ? liveContextLimit
           : FALLBACK_LIMIT;
+  const preset = WINDOW_TIER_PRESETS[resolveWindowTier(adapter.windowPreset, limit)];
   // preserveRecentTools needs acp-kernel >= 0.0.93 (acp-kernel#428); the
   // package pin may still be 0.0.92 during the release window, whose
   // Partial<Config> does not know the key. Annotating the overrides keeps
@@ -362,32 +456,30 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
     protectedTools: adapter.protectedTools ?? [],
     protectedLatestTools: adapter.protectedLatestTools ?? [],
     neverPreserveRecentTools: adapter.neverPreserveRecentTools,
-    preserveRecentTools: adapter.preserveRecentTools ?? (limit >= LARGE_WINDOW_TOKENS ? ["read"] : undefined),
-    preserveRecentMessages: adapter.preserveRecentMessages ?? (limit >= LARGE_WINDOW_TOKENS ? DEFAULT_PRESERVE_RECENT_MESSAGES : 5),
-    preserveRecentTokens: adapter.preserveRecentTokens ?? (limit >= LARGE_WINDOW_TOKENS ? DEFAULT_PRESERVE_RECENT_TOKENS : 5_000),
+    preserveRecentTools: adapter.preserveRecentTools ?? preset.preserveRecentTools,
+    preserveRecentMessages: adapter.preserveRecentMessages ?? preset.preserveRecentMessages,
+    preserveRecentTokens: adapter.preserveRecentTokens ?? preset.preserveRecentTokens,
     ...adapter.coreOverrides,
   };
   const config = defaultConfig(limit, overrides);
-  // 1M-window retune: kernel defaults assume ~200K windows. On large
-  // windows these defaults apply unless acp.json (below) or coreOverrides
-  // say otherwise; smaller windows keep the kernel defaults.
-  const largeWindow = limit >= LARGE_WINDOW_TOKENS;
-  if (largeWindow && !adapter.coreOverrides?.nudge) {
-    config.nudge.maxContextLimitPct = 0.65;
-    config.nudge.emergencyThresholdPct = 0.85;
-    config.nudge.growthFloor = 150_000;
-    config.nudge.growthCap = 150_000;
-    config.nudge.minPressureBenefitTokens = 20_000;
+  if (!adapter.coreOverrides?.nudge) {
+    config.nudge.maxContextLimitPct = preset.maxContextLimitPct;
+    config.nudge.emergencyThresholdPct = preset.emergencyThresholdPct;
+    config.nudge.growthFloor = preset.growthTokens;
+    config.nudge.growthCap = preset.growthTokens;
+    if (preset.minPressureBenefitTokens !== undefined) {
+      config.nudge.minPressureBenefitTokens = preset.minPressureBenefitTokens;
+    }
   }
-  if (largeWindow && !adapter.coreOverrides?.truncate) config.truncate.threshold = 0.85;
-  if (largeWindow && !adapter.coreOverrides?.compress) {
-    config.compress.minCompressRange = 20_000;
-    config.compress.maxSummaryLength = 60_000;
+  if (!adapter.coreOverrides?.truncate) config.truncate.threshold = preset.truncateThreshold;
+  if (!adapter.coreOverrides?.compress) {
+    config.compress.minCompressRange = preset.minCompressRange;
+    config.compress.maxSummaryLength = preset.maxSummaryLength;
   }
   const c = resolveCompress(adapter.compress, provider, modelId);
   // Hard floor for soft nudges; read by the context hook in src/index.ts.
   (config.nudge as unknown as Record<string, unknown>).minNudgeUsagePct =
-    c.minNudgeUsagePct !== undefined ? parsePercent(c.minNudgeUsagePct) : largeWindow ? DEFAULT_MIN_NUDGE_USAGE_PCT : 0;
+    c.minNudgeUsagePct !== undefined ? parsePercent(c.minNudgeUsagePct) : preset.minNudgeUsagePct;
   if (c.maxContextLimit !== undefined) {
     config.nudge.maxContextLimitPct = parsePercent(c.maxContextLimit);
     // The kernel's cold-start gate (minContextLimitPct, default 45%) is not

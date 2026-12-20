@@ -154,20 +154,27 @@ test("no delegate surface: no ACP_DELEGATE prompt section and no acp_delegate to
   assert.ok(!api.tools.some((t) => t.name.startsWith("acp_delegate")), "no acp_delegate tools registered");
 });
 
-// ─── ISSUE-9: modelContextLimit changes in <cwd>/.pi/acp.json hot-reload ──
+// ─── ISSUE-9: modelContextLimit changes in user acp.json hot-reload ──
 
-test("modelContextLimit changes in .pi/acp.json are picked up on the next context event", async () => {
+test("modelContextLimit changes in user acp.json are picked up on the next context event; project config ignored", async () => {
   (globalThis as Record<string, unknown>).CURRENT_VERSION ??= "0.0.0-test";
   const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { formatCompactTokens } = await import("acp-kernel/panel");
 
-  const tmp = mkdtempSync(join(tmpdir(), "acp-hotreload-"));
-  const piDir = join(tmp, ".pi");
+  const home = mkdtempSync(join(tmpdir(), "acp-hotreload-home-"));
+  const tmp = mkdtempSync(join(tmpdir(), "acp-hotreload-cwd-"));
+  const piDir = join(home, ".pi");
   mkdirSync(piDir, { recursive: true });
+  mkdirSync(join(tmp, ".pi"), { recursive: true });
   const acpJson = join(piDir, "acp.json");
   writeFileSync(acpJson, JSON.stringify({ modelContextLimit: 100_000 }));
+  writeFileSync(join(tmp, ".pi", "acp.json"), JSON.stringify({ modelContextLimit: 999_000 }));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
 
   try {
     const { api, handlers } = captureApi();
@@ -188,13 +195,18 @@ test("modelContextLimit changes in .pi/acp.json are picked up on the next contex
     }
 
     await handlers.get("context")![0]!({ type: "context", messages: [] }, ctxWithCwd());
-    assert.ok((await acpStatus()).includes(formatCompactTokens(100_000)), "initial limit reflects acp.json modelContextLimit=100000");
+    assert.ok((await acpStatus()).includes(formatCompactTokens(100_000)), "initial limit reflects user acp.json modelContextLimit=100000");
 
     writeFileSync(acpJson, JSON.stringify({ modelContextLimit: 250_000 }));
     await handlers.get("context")![0]!({ type: "context", messages: [] }, ctxWithCwd());
-    assert.ok((await acpStatus()).includes(formatCompactTokens(250_000)), "rewritten modelContextLimit=250000 hot-reloaded on next context event");
+    assert.ok((await acpStatus()).includes(formatCompactTokens(250_000)), "rewritten user modelContextLimit=250000 hot-reloaded on next context event");
   } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     rmSync(tmp, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

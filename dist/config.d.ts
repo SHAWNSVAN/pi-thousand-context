@@ -129,6 +129,9 @@ export interface AdapterConfig {
     /** When omitted, the adapter reads `ctx.model.contextWindow` live each turn.
      *  Set explicitly for tests/headless runs. */
     modelContextLimit?: number;
+    /** Fixed window-size tuning preset. "auto" (or omitted) picks the nearest
+     *  of 256k/512k/1m from the effective context window. */
+    windowPreset?: WindowPreset;
     /** Tool-name patterns (glob suffix allowed) whose EVERY call+result pair is
      *  hard-excluded from compression — matching refs render as BLOCKED in every
      *  view. Default: none. Intended for low-frequency high-value tools whose
@@ -272,12 +275,32 @@ export declare function mergeIdleCompact(...layers: (boolean | IdleCompactConfig
  *  at any level. The Pi adapter keys providers by name (ctx.model.provider),
  *  not URL — it never sees the upstream URL the way the proxy does. */
 export declare function resolveCompress(compress: CompressConfig | undefined, provider: string | undefined, modelId: string | undefined): CompressSettings;
-export declare const DEFAULT_PRESERVE_RECENT_MESSAGES = 20;
-export declare const DEFAULT_PRESERVE_RECENT_TOKENS = 50000;
-/** Default hard floor for soft nudges (see CompressSettings.minNudgeUsagePct). */
-export declare const DEFAULT_MIN_NUDGE_USAGE_PCT = 0.4;
-/** Windows at or above this size get the 1M-retuned defaults below; smaller
- *  windows keep the kernel defaults they were tuned for. */
-export declare const LARGE_WINDOW_TOKENS = 500000;
+export declare const WINDOW_PRESET_VALUES: readonly ["auto", "256k", "512k", "1m"];
+export type WindowPreset = (typeof WINDOW_PRESET_VALUES)[number];
+export declare const FIXED_WINDOW_PRESETS: readonly ["256k", "512k", "1m"];
+export type FixedWindowPreset = (typeof FIXED_WINDOW_PRESETS)[number];
+export declare function isWindowPreset(v: unknown): v is WindowPreset;
+export interface WindowTierPreset {
+    tokens: number;
+    minNudgeUsagePct: number;
+    maxContextLimitPct: number;
+    emergencyThresholdPct: number;
+    growthTokens: number;
+    minPressureBenefitTokens?: number;
+    preserveRecentMessages: number;
+    preserveRecentTokens: number;
+    preserveRecentTools?: string[];
+    minCompressRange: number;
+    maxSummaryLength: number;
+    truncateThreshold: number;
+}
+export declare const WINDOW_TIER_PRESETS: Record<FixedWindowPreset, WindowTierPreset>;
+export declare const DEFAULT_PRESERVE_RECENT_MESSAGES: number;
+export declare const DEFAULT_PRESERVE_RECENT_TOKENS: number;
+/** Default hard floor for soft nudges on the 1M preset. */
+export declare const DEFAULT_MIN_NUDGE_USAGE_PCT: number;
+/** Nearest of 256k/512k/1m; ties resolve to the lower tier. */
+export declare function selectWindowTier(limit: number): FixedWindowPreset;
+export declare function resolveWindowTier(windowPreset: unknown, limit: number): FixedWindowPreset;
 export declare function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string): Config;
 export declare function parsePercent(v: number | string): number;
