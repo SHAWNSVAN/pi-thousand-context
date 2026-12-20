@@ -362,7 +362,7 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
         const model = ctx.model as { provider?: string; id?: string } | undefined;
         const scope: PanelScope = { provider: model?.provider, modelId: model?.id };
         const cwd = ctx.cwd ?? process.cwd();
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig(cwd, true);
         const items = panelItemsFor(scope);
         const effective = resolveCompress(runtime.adapter.compress, scope.provider, scope.modelId);
 
@@ -407,7 +407,7 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
 
           const save = async (id: string, value: string) => {
             await updateGlobalAcpConfig((raw) => applyPanelValue(raw, id, value, scope));
-            await runtime.reloadConfig(cwd);
+            await runtime.reloadConfig(cwd, true);
             const isIdle = (i: string) => i.startsWith("idle");
             if (isIdle(id)) idle?.rearm();
             const now = readPanelValue(runtime.adapter, id, scope);

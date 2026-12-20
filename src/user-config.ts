@@ -41,9 +41,15 @@ export interface UserAcpConfig {
 /** Read the user-level acp.json. Returns {} on any error (missing file, bad
  *  JSON) — never throws. Malformed-but-repairable files are salvaged with a
  *  loud warning instead of silently meaning "not disabled" / "no config" (#467). */
-export async function loadUserConfig(cwd: string): Promise<UserAcpConfig> {
+export async function loadUserConfig(cwd: string, opts: { force?: boolean } = {}): Promise<UserAcpConfig> {
+  const files = acpJsonFiles();
+  const filesKey = files.join("\0");
+  const signature = await configSignature(files);
+  if (!opts.force && configCache && configCache.filesKey === filesKey && configCache.signature === signature) {
+    return structuredClone(configCache.config);
+  }
   const merged: UserAcpConfig = {};
-  for (const file of acpJsonFiles()) {
+  for (const file of files) {
     let raw: string;
     try {
       raw = await fs.readFile(file, "utf8");
@@ -63,7 +69,24 @@ export async function loadUserConfig(cwd: string): Promise<UserAcpConfig> {
       debug.event("config-loaded", { file });
     }
   }
+  const after = await configSignature(files);
+  if (after === signature) configCache = { filesKey, signature, config: structuredClone(merged) };
+  else configCache = undefined;
   return merged;
+}
+
+let configCache: { filesKey: string; signature: string; config: UserAcpConfig } | undefined;
+
+async function configSignature(files: string[]): Promise<string> {
+  const parts = await Promise.all(files.map(async (file) => {
+    try {
+      const st = await fs.stat(file, { bigint: true });
+      return `${file}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    } catch (e) {
+      return `${file}:${(e as NodeJS.ErrnoException).code ?? "stat-failed"}`;
+    }
+  }));
+  return parts.join("|");
 }
 
 export interface AcpJsonParse {

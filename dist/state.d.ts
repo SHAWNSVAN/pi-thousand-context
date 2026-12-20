@@ -4,6 +4,7 @@ export declare function readParentSessionPath(sessionFile: string): Promise<stri
 export declare class SessionStateStore {
     private cache;
     private writes;
+    private lastWritten;
     private tmpSeq;
     load(sessionFile: string | undefined, sessionId: string): Promise<CompressionState>;
     /** Stamp the effective prompt pack for the live session (audit trail:

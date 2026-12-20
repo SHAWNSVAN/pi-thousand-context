@@ -107,8 +107,9 @@ export interface AcpRuntime {
   stripImagesFor(ctx: ExtensionContext): { enabled: boolean; keepRecent: number };
   /** Re-read ~/.<dir>/acp.json and re-derive the adapter config when the
    *  contents change. Cheap no-op when unchanged. Called at session_start and
-   *  on every context event so config edits apply live. */
-  reloadConfig(cwd: string): Promise<void>;
+   *  on every context event so config edits apply live. `force` bypasses the
+   *  stat-signature cache for explicit reload triggers. */
+  reloadConfig(cwd: string, force?: boolean): Promise<void>;
   stateFor(ctx: ExtensionContext): Promise<{ state: CompressionState; coreMessages: ReturnType<typeof entriesToCoreMessages>; entries: SessionEntry[] }>;
   /** Record the EXACT sent view measured off the real processTurn output for
    *  this turn (issue #561): `viewTokens` counts turn.messages (the pruned,
@@ -517,16 +518,16 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
   // Reloads run one at a time: concurrent ones (quick panel saves) could
   // finish out of order and leave the adapter on an older file read.
   let reloadChain: Promise<void> = Promise.resolve();
-  function reloadConfig(cwd: string): Promise<void> {
-    const run = reloadChain.then(() => reloadConfigNow(cwd));
+  function reloadConfig(cwd: string, force = false): Promise<void> {
+    const run = reloadChain.then(() => reloadConfigNow(cwd, force));
     reloadChain = run;
     return run;
   }
 
-  async function reloadConfigNow(cwd: string): Promise<void> {
+  async function reloadConfigNow(cwd: string, force: boolean): Promise<void> {
     let user;
     try {
-      user = await loadUserConfig(cwd);
+      user = await loadUserConfig(cwd, { force });
     } catch (e) {
       logWarn("runtime", { event: "config-reload-failed", error: e instanceof Error ? e.message : String(e) });
       return;

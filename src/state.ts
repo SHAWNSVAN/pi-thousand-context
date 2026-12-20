@@ -46,6 +46,7 @@ function cacheKey(sessionFile: string | undefined, sessionId: string): string {
 export class SessionStateStore {
   private cache = new Map<string, StateCacheSlot>();
   private writes = new Map<string, Promise<void>>();
+  private lastWritten = new Map<string, string>();
   private tmpSeq = 0;
 
   async load(sessionFile: string | undefined, sessionId: string): Promise<CompressionState> {
@@ -127,6 +128,7 @@ export class SessionStateStore {
     // same temp twice (ENOENT) or publish a half-written file.
     const prevWrite = this.writes.get(file) ?? Promise.resolve();
     const write = prevWrite.then(async () => {
+      if (this.lastWritten.get(file) === body) return;
       await fs.mkdir(dir, { recursive: true }).catch((e: unknown) => {
         logError("state", { event: "save-mkdir-failed", dir, error: e instanceof Error ? e.message : String(e) });
       });
@@ -134,6 +136,7 @@ export class SessionStateStore {
       try {
         await fs.writeFile(tmp, body, "utf8");
         await fs.rename(tmp, file);
+        this.lastWritten.set(file, body);
       } catch (e) {
         logError("state", { event: "save-failed", file, error: e instanceof Error ? e.message : String(e) });
         await fs.rm(tmp, { force: true }).catch(() => undefined);
@@ -149,6 +152,7 @@ export class SessionStateStore {
 
   invalidate(): void {
     this.cache.clear();
+    this.lastWritten.clear();
   }
 
   private async tryLoadParentState(sessionFile: string): Promise<CompressionState | undefined> {

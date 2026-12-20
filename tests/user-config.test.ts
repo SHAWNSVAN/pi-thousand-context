@@ -397,3 +397,37 @@ test("runtime reloadConfig reads only user-level acp.json and ignores project co
     await fs.rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("loadUserConfig caches unchanged files, reloads on change, and force bypasses the cache", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "acp-cache-home-"));
+  const saved = snapshotHome();
+  setHome(home);
+  const original = fs.readFile;
+  let configReads = 0;
+  fs.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+    if (String(args[0]).endsWith("acp.json")) configReads++;
+    return original(...args);
+  }) as typeof fs.readFile;
+  try {
+    await writeConfig(home, { windowPreset: "512k" });
+    assert.equal((await loadUserConfig(home)).windowPreset, "512k");
+    assert.equal(configReads, 1);
+    assert.equal((await loadUserConfig(home)).windowPreset, "512k");
+    assert.equal(configReads, 1, "unchanged config files are not re-read");
+
+    await writeConfig(home, { windowPreset: "256k" });
+    assert.equal((await loadUserConfig(home)).windowPreset, "256k");
+    assert.equal(configReads, 2, "edited config reloads");
+
+    await loadUserConfig(home, { force: true });
+    assert.equal(configReads, 3, "explicit force reload bypasses the cache");
+
+    const runtime = createRuntime({});
+    await runtime.reloadConfig(home, true);
+    assert.equal(runtime.adapter.windowPreset, "256k");
+  } finally {
+    fs.readFile = original;
+    restoreHome(saved);
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});

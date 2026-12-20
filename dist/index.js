@@ -9542,9 +9542,15 @@ var debug = {
 };
 
 // src/user-config.ts
-async function loadUserConfig(cwd) {
+async function loadUserConfig(cwd, opts = {}) {
+  const files = acpJsonFiles();
+  const filesKey = files.join("\0");
+  const signature = await configSignature(files);
+  if (!opts.force && configCache && configCache.filesKey === filesKey && configCache.signature === signature) {
+    return structuredClone(configCache.config);
+  }
   const merged = {};
-  for (const file of acpJsonFiles()) {
+  for (const file of files) {
     let raw;
     try {
       raw = await fs.readFile(file, "utf8");
@@ -9564,7 +9570,22 @@ async function loadUserConfig(cwd) {
       debug.event("config-loaded", { file });
     }
   }
+  const after = await configSignature(files);
+  if (after === signature) configCache = { filesKey, signature, config: structuredClone(merged) };
+  else configCache = void 0;
   return merged;
+}
+var configCache;
+async function configSignature(files) {
+  const parts = await Promise.all(files.map(async (file) => {
+    try {
+      const st2 = await fs.stat(file, { bigint: true });
+      return `${file}:${st2.ino}:${st2.size}:${st2.mtimeNs}:${st2.ctimeNs}`;
+    } catch (e) {
+      return `${file}:${e.code ?? "stat-failed"}`;
+    }
+  }));
+  return parts.join("|");
 }
 function parseAcpJson(file, raw) {
   const stripped = raw.replace(/^\uFEFF/, "");
@@ -14232,6 +14253,7 @@ function cacheKey(sessionFile, sessionId) {
 var SessionStateStore = class {
   cache = /* @__PURE__ */ new Map();
   writes = /* @__PURE__ */ new Map();
+  lastWritten = /* @__PURE__ */ new Map();
   tmpSeq = 0;
   async load(sessionFile, sessionId) {
     const file = stateFileFor(sessionFile);
@@ -14292,6 +14314,7 @@ var SessionStateStore = class {
     const body = JSON.stringify(payload);
     const prevWrite = this.writes.get(file) ?? Promise.resolve();
     const write = prevWrite.then(async () => {
+      if (this.lastWritten.get(file) === body) return;
       await fs4.mkdir(dir, { recursive: true }).catch((e) => {
         logError("state", { event: "save-mkdir-failed", dir, error: e instanceof Error ? e.message : String(e) });
       });
@@ -14299,6 +14322,7 @@ var SessionStateStore = class {
       try {
         await fs4.writeFile(tmp, body, "utf8");
         await fs4.rename(tmp, file);
+        this.lastWritten.set(file, body);
       } catch (e) {
         logError("state", { event: "save-failed", file, error: e instanceof Error ? e.message : String(e) });
         await fs4.rm(tmp, { force: true }).catch(() => void 0);
@@ -14313,6 +14337,7 @@ var SessionStateStore = class {
   }
   invalidate() {
     this.cache.clear();
+    this.lastWritten.clear();
   }
   async tryLoadParentState(sessionFile) {
     const MAX_CHAIN_DEPTH2 = 8;
@@ -20603,15 +20628,15 @@ function createRuntime(adapter) {
     return { enabled: c.stripImages === true, keepRecent };
   }
   let reloadChain = Promise.resolve();
-  function reloadConfig(cwd) {
-    const run = reloadChain.then(() => reloadConfigNow(cwd));
+  function reloadConfig(cwd, force = false) {
+    const run = reloadChain.then(() => reloadConfigNow(cwd, force));
     reloadChain = run;
     return run;
   }
-  async function reloadConfigNow(cwd) {
+  async function reloadConfigNow(cwd, force) {
     let user;
     try {
-      user = await loadUserConfig(cwd);
+      user = await loadUserConfig(cwd, { force });
     } catch (e) {
       logWarn("runtime", { event: "config-reload-failed", error: e instanceof Error ? e.message : String(e) });
       return;
@@ -23064,7 +23089,7 @@ function makeConfigCommand(runtime, idle) {
         const model = ctx.model;
         const scope = { provider: model?.provider, modelId: model?.id };
         const cwd = ctx.cwd ?? process.cwd();
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig(cwd, true);
         const items = panelItemsFor(scope);
         const effective = resolveCompress(runtime.adapter.compress, scope.provider, scope.modelId);
         await ctx.ui.custom((tui, theme, _kb, done) => {
@@ -23103,7 +23128,7 @@ Default: ${item.defaultValue}.`;
           container.addChild(list);
           const save = async (id, value) => {
             await updateGlobalAcpConfig((raw) => applyPanelValue(raw, id, value, scope));
-            await runtime.reloadConfig(cwd);
+            await runtime.reloadConfig(cwd, true);
             const isIdle = (i) => i.startsWith("idle");
             if (isIdle(id)) idle?.rearm();
             const now = readPanelValue(runtime.adapter, id, scope);
@@ -23297,7 +23322,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     const modelInfo = ctx.model;
     logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.6.0" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
-      await runtime.reloadConfig(ctx.cwd);
+      await runtime.reloadConfig(ctx.cwd, true);
     } catch (e) {
       logThrow("config", e, { sid, phase: "session_start" });
     }

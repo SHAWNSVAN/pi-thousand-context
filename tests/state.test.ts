@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { SessionStateStore, readParentSessionPath } from "../src/state.js";
@@ -352,4 +352,53 @@ test("Lean: overlapping saves serialize, leave no temp files, and the last call 
   const loaded = await fresh.load(file, "sid-race");
   assert.equal(loaded.nextBlockId, 20, "file holds the last save in call order");
   await rm(dir, { recursive: true, force: true });
+});
+
+test("unchanged sidecar payload skips rewrite; changed payload writes", async () => {
+  const dir = await tempDir();
+  const file = path.join(dir, "session.jsonl");
+  const sidecar = file + ".acp.json";
+  const store = new SessionStateStore();
+  const state = createInitialState();
+  state.nextBlockId = 4;
+  try {
+    await store.save(state, file, "sid");
+    const first = await stat(sidecar, { bigint: true });
+    const firstRaw = await readFile(sidecar, "utf8");
+
+    await store.save(state, file, "sid");
+    const second = await stat(sidecar, { bigint: true });
+    assert.equal(second.ino, first.ino, "unchanged payload must not replace the sidecar");
+    assert.equal(second.mtimeNs, first.mtimeNs);
+    assert.equal(await readFile(sidecar, "utf8"), firstRaw);
+    assert.deepEqual((await readdir(dir)).filter((f) => f.startsWith(".acp-tmp-")), []);
+
+    state.nextBlockId = 5;
+    await store.save(state, file, "sid");
+    const third = await stat(sidecar, { bigint: true });
+    assert.notEqual(third.ino, second.ino, "changed payload writes a new sidecar");
+    assert.equal((JSON.parse(await readFile(sidecar, "utf8")) as { nextBlockId: number }).nextBlockId, 5);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("failed sidecar write does not poison the unchanged-payload cache", async () => {
+  const dir = await tempDir();
+  const file = path.join(dir, "session.jsonl");
+  const sidecar = file + ".acp.json";
+  const store = new SessionStateStore();
+  const state = createInitialState();
+  state.nextBlockId = 7;
+  try {
+    await mkdir(sidecar, { recursive: true });
+    await store.save(state, file, "sid");
+    assert.deepEqual((await readdir(dir)).filter((f) => f.startsWith(".acp-tmp-")), []);
+
+    await rm(sidecar, { recursive: true, force: true });
+    await store.save(state, file, "sid");
+    assert.equal((JSON.parse(await readFile(sidecar, "utf8")) as { nextBlockId: number }).nextBlockId, 7);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
