@@ -12,6 +12,7 @@ import { resolveCompress, resolveConfig, type AdapterConfig } from "./config.js"
 import { applyStrictReasoningGate, resolveReasoningDrop, type CompressReasoningConfig } from "./reasoning-drop.js";
 import type { SentViewMeterRecord } from "./tokens.js";
 import { applyContextEdits, entriesToCoreMessages, EntryProjectionCache } from "./messages.js";
+import { applyResumeCleanup, planResumeCleanup, type ResumeCleanupPlan } from "./session-cleanup.js";
 import { SessionStateStore } from "./state.js";
 import { hasCompressHistory, rebuildStateFromLog } from "./state-rebuild.js";
 import { loadUserConfig, applyUserConfig } from "./user-config.js";
@@ -28,6 +29,8 @@ export interface AcpRuntime {
   core: CompressionCore;
   /** Startup clears turn-local tracking, not learned overflow windows. */
   startSession(sid: string): void;
+  /** Arms the one-time view-only resume cleanup for a session. */
+  armResumeCleanup(sid: string): boolean;
   /** Shutdown releases session-scoped episodes/caches; pending locks drain normally. */
   releaseSession(sid: string): void;
   noteLatestUserOverLimit(sid: string, active: boolean): boolean;
@@ -553,13 +556,33 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
   function dropProjectionCache(sid: string): void {
     projectionCaches.delete(sid);
   }
+  const resumeCleanupPending = new Set<string>();
+  const resumeCleanupPlans = new Map<string, ResumeCleanupPlan>();
+  function armResumeCleanup(sid: string): boolean {
+    if (resumeCleanupPending.has(sid) || resumeCleanupPlans.has(sid)) return false;
+    resumeCleanupPending.add(sid);
+    return true;
+  }
+  function dropResumeCleanup(sid: string): void {
+    resumeCleanupPending.delete(sid);
+    resumeCleanupPlans.delete(sid);
+  }
 
   async function stateFor(ctx: ExtensionContext) {
     const sm = ctx.sessionManager;
     const sessionFile = sm.getSessionFile() ?? undefined;
     const sessionId = sm.getSessionId();
     let state = await store.load(sessionFile, sessionId);
-    const entries = applyContextEdits(sm.buildContextEntries());
+    const rawEntries = applyContextEdits(sm.buildContextEntries());
+    let entries = rawEntries;
+    if (resumeCleanupPending.delete(sessionId)) {
+      const plan = planResumeCleanup(rawEntries);
+      resumeCleanupPlans.set(sessionId, plan);
+      entries = applyResumeCleanup(rawEntries, plan);
+    } else {
+      const plan = resumeCleanupPlans.get(sessionId);
+      if (plan) entries = applyResumeCleanup(rawEntries, plan);
+    }
     // Issue #299 (ranxianglei/billion-context-pi#299): pi's importFromJsonl
     // copies only the .jsonl, so the `${sessionFile}.acp.json` sidecar never
     // travels with an imported session and compression state silently resets
@@ -634,11 +657,13 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
   function startSession(sid: string): void {
     store.invalidate();
     clearTurnTracking(sid);
+    dropResumeCleanup(sid);
     throttleEpisodes.get(sid)?.reset();
   }
 
   function releaseSession(sid: string): void {
     clearTurnTracking(sid);
+    dropResumeCleanup(sid);
     clearDeadCompress(sid);
     dropTokenScale(sid);
     overflowDrop(sid);
@@ -655,4 +680,4 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
 
   let refused = false;
   let refusalMessage: string | null = null;
-  return { core, store, startSession, releaseSession, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };}
+  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };}

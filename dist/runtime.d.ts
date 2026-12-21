@@ -11,6 +11,8 @@ export interface AcpRuntime {
     core: CompressionCore;
     /** Startup clears turn-local tracking, not learned overflow windows. */
     startSession(sid: string): void;
+    /** Arms the one-time view-only resume cleanup for a session. */
+    armResumeCleanup(sid: string): boolean;
     /** Shutdown releases session-scoped episodes/caches; pending locks drain normally. */
     releaseSession(sid: string): void;
     noteLatestUserOverLimit(sid: string, active: boolean): boolean;

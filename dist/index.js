@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-CKJ7ERWH.js";
+} from "./chunk-I64W6XRW.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -14217,6 +14217,86 @@ function keptCompressThinkingTokens(messages, cfg) {
   return tokens;
 }
 
+// src/session-cleanup.ts
+var TIMEOUT_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:timed?\s*out|timeout|etimedout|deadline exceeded)(?:\s+(?:after|in)\s+\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds)?|m|min(?:utes)?))?[.!]?$/i;
+var CANCELLED_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:cancel+ed|abort(?:ed)?|interrupt(?:ed)?|terminated)(?:\s+by\s+(?:user|signal|host))?(?:\s*\((?:sigint|sigterm|abort_err)\))?[.!]?$/i;
+var SIGNAL_LINE = /^(?:sigint|sigterm)$/i;
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    const b2 = block;
+    if (b2?.type === "text" && typeof b2.text === "string") parts.push(b2.text);
+  }
+  return parts.join("\n");
+}
+function hasNonTextPayload(content) {
+  if (!Array.isArray(content)) return false;
+  for (const block of content) {
+    const b2 = block;
+    if (b2?.type === "text") {
+      if (typeof b2.text === "string" && b2.text.trim().length > 0) return false;
+      continue;
+    }
+    if (b2 && typeof b2 === "object") return true;
+  }
+  return false;
+}
+function isLowInfoLine(line) {
+  return TIMEOUT_LINE.test(line) || CANCELLED_LINE.test(line) || SIGNAL_LINE.test(line);
+}
+function classifyToolFailure(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length === 0) return "empty";
+  if (lines.every((line) => TIMEOUT_LINE.test(line))) return "timeout";
+  if (lines.every((line) => CANCELLED_LINE.test(line) || SIGNAL_LINE.test(line))) return "cancelled";
+  if (lines.every(isLowInfoLine)) return lines.some((line) => TIMEOUT_LINE.test(line)) ? "timeout" : "cancelled";
+  return "diagnostic";
+}
+function planResumeCleanup(entries) {
+  const droppedEntryIds = /* @__PURE__ */ new Set();
+  const droppedCallIds = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message?.role !== "toolResult" || message.isError !== true) continue;
+    if (hasNonTextPayload(message.content)) continue;
+    if (classifyToolFailure(messageText(message.content)) === "diagnostic") continue;
+    droppedEntryIds.add(entry.id);
+    if (typeof message.toolCallId === "string" && message.toolCallId.length > 0) {
+      droppedCallIds.add(message.toolCallId);
+    }
+  }
+  return { droppedEntryIds, droppedCallIds };
+}
+function applyResumeCleanup(entries, plan) {
+  if (plan.droppedEntryIds.size === 0 && plan.droppedCallIds.size === 0) return entries;
+  let changed = false;
+  const out = [];
+  for (const entry of entries) {
+    if (plan.droppedEntryIds.has(entry.id)) {
+      changed = true;
+      continue;
+    }
+    if (entry.type === "message" && plan.droppedCallIds.size > 0) {
+      const message = entry.message;
+      if (message?.role === "assistant" && Array.isArray(message.content)) {
+        const blocks = message.content;
+        const kept = blocks.filter((block) => !(block?.type === "toolCall" && typeof block.id === "string" && plan.droppedCallIds.has(block.id)));
+        if (kept.length !== blocks.length) {
+          changed = true;
+          if (kept.length === 0) continue;
+          out.push({ ...entry, message: { ...message, content: kept } });
+          continue;
+        }
+      }
+    }
+    out.push(entry);
+  }
+  return changed ? out : entries;
+}
+
 // src/state.ts
 import { promises as fs4 } from "fs";
 import * as path7 from "path";
@@ -20656,12 +20736,32 @@ function createRuntime(adapter) {
   function dropProjectionCache(sid) {
     projectionCaches.delete(sid);
   }
+  const resumeCleanupPending = /* @__PURE__ */ new Set();
+  const resumeCleanupPlans = /* @__PURE__ */ new Map();
+  function armResumeCleanup(sid) {
+    if (resumeCleanupPending.has(sid) || resumeCleanupPlans.has(sid)) return false;
+    resumeCleanupPending.add(sid);
+    return true;
+  }
+  function dropResumeCleanup(sid) {
+    resumeCleanupPending.delete(sid);
+    resumeCleanupPlans.delete(sid);
+  }
   async function stateFor(ctx) {
     const sm = ctx.sessionManager;
     const sessionFile = sm.getSessionFile() ?? void 0;
     const sessionId = sm.getSessionId();
     let state = await store.load(sessionFile, sessionId);
-    const entries = applyContextEdits(sm.buildContextEntries());
+    const rawEntries = applyContextEdits(sm.buildContextEntries());
+    let entries = rawEntries;
+    if (resumeCleanupPending.delete(sessionId)) {
+      const plan = planResumeCleanup(rawEntries);
+      resumeCleanupPlans.set(sessionId, plan);
+      entries = applyResumeCleanup(rawEntries, plan);
+    } else {
+      const plan = resumeCleanupPlans.get(sessionId);
+      if (plan) entries = applyResumeCleanup(rawEntries, plan);
+    }
     if (sessionFile && state.blocks.length === 0 && hasCompressHistory(entries)) {
       const rebuilt = rebuildStateFromLog({ entries, state, config: configFor(ctx), core });
       if (rebuilt.report.blocks > 0) {
@@ -20726,10 +20826,12 @@ function createRuntime(adapter) {
   function startSession(sid) {
     store.invalidate();
     clearTurnTracking(sid);
+    dropResumeCleanup(sid);
     throttleEpisodes.get(sid)?.reset();
   }
   function releaseSession(sid) {
     clearTurnTracking(sid);
+    dropResumeCleanup(sid);
     clearDeadCompress(sid);
     dropTokenScale(sid);
     overflowDrop(sid);
@@ -20743,7 +20845,7 @@ function createRuntime(adapter) {
   }
   let refused = false;
   let refusalMessage = null;
-  return { core, store, startSession, releaseSession, noteLatestUserOverLimit, noteDegenerationNotice, get refused() {
+  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() {
     return refused;
   }, set refused(v2) {
     refused = v2;
@@ -21185,7 +21287,7 @@ function resolveActivePack(adapter, cwd, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.6.0";
+    return "0.1.0";
   } catch {
     return "dev";
   }
@@ -22089,7 +22191,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.6.0" ? `billion-context-pi@${"0.6.0"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.0" ? `billion-context-pi@${"0.1.0"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -23314,13 +23416,14 @@ function wireCompactionDisable(pi, runtime) {
   });
 }
 function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     if (standDownIfProxied(ctx)) return;
-    runtime.startSession(ctx.sessionManager.getSessionId());
     const sid = ctx.sessionManager.getSessionId();
+    runtime.startSession(sid);
+    if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.6.0" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.0" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(ctx.cwd, true);
     } catch (e) {
