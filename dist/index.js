@@ -14221,6 +14221,8 @@ function keptCompressThinkingTokens(messages, cfg) {
 var TIMEOUT_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:timed?\s*out|timeout|etimedout|deadline exceeded)(?:\s+(?:after|in)\s+\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds)?|m|min(?:utes)?))?[.!]?$/i;
 var CANCELLED_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:cancel+ed|abort(?:ed)?|interrupt(?:ed)?|terminated)(?:\s+by\s+(?:user|signal|host))?(?:\s*\((?:sigint|sigterm|abort_err)\))?[.!]?$/i;
 var SIGNAL_LINE = /^(?:sigint|sigterm)$/i;
+var GREP_MATCH_ROW = /^(.+?):(\d+): ?(.*)$/;
+var GREP_CONTEXT_ROW = /^(.+?)-(\d+)- ?(.*)$/;
 function messageText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -14232,16 +14234,16 @@ function messageText(content) {
   return parts.join("\n");
 }
 function hasNonTextPayload(content) {
-  if (!Array.isArray(content)) return false;
-  for (const block of content) {
-    const b2 = block;
-    if (b2?.type === "text") {
-      if (typeof b2.text === "string" && b2.text.trim().length > 0) return false;
-      continue;
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      const b2 = block;
+      if (b2.type === "text") continue;
+      return true;
     }
-    if (b2 && typeof b2 === "object") return true;
+    return false;
   }
-  return false;
+  return Boolean(content && typeof content === "object");
 }
 function isLowInfoLine(line) {
   return TIMEOUT_LINE.test(line) || CANCELLED_LINE.test(line) || SIGNAL_LINE.test(line);
@@ -14254,24 +14256,95 @@ function classifyToolFailure(text) {
   if (lines.every(isLowInfoLine)) return lines.some((line) => TIMEOUT_LINE.test(line)) ? "timeout" : "cancelled";
   return "diagnostic";
 }
+function formatGrepMatch(path10, line, text) {
+  return `${path10}:${line}: ${text}`;
+}
+function normalizeGrepTextDetailed(text) {
+  const trailingNewline = text.endsWith("\n");
+  const body = trailingNewline ? text.slice(0, -1) : text;
+  const lines = body.split(/\r?\n/);
+  const kept = [];
+  let sawRow = false;
+  let sawMatch = false;
+  let sawContext = false;
+  let unparsed = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, "");
+    const match = GREP_MATCH_ROW.exec(line);
+    if (match) {
+      sawRow = true;
+      sawMatch = true;
+      kept.push(formatGrepMatch(match[1] ?? "", match[2] ?? "", match[3] ?? ""));
+      continue;
+    }
+    const context = GREP_CONTEXT_ROW.exec(line);
+    if (context) {
+      sawRow = true;
+      sawContext = true;
+      continue;
+    }
+    if (line.trim().length > 0) unparsed = true;
+    kept.push(line);
+  }
+  const normalized = kept.join("\n") + (trailingNewline ? "\n" : "");
+  return { text: normalized, sawRow, sawMatch, sawContext, unparsed };
+}
+function normalizeGrepOutput(text, toolName) {
+  const result = normalizeGrepTextDetailed(text);
+  if (!result.sawRow) return text;
+  if (toolName === "grep") {
+    return result.text === text ? text : result.text;
+  }
+  if (toolName === "bash") {
+    if (result.unparsed || !result.sawMatch) return text;
+    return result.text === text ? text : result.text;
+  }
+  return text;
+}
 function planResumeCleanup(entries) {
   const droppedEntryIds = /* @__PURE__ */ new Set();
   const droppedCallIds = /* @__PURE__ */ new Set();
+  const normalizedEntryText = /* @__PURE__ */ new Map();
   for (const entry of entries) {
     if (entry.type !== "message") continue;
     const message = entry.message;
-    if (message?.role !== "toolResult" || message.isError !== true) continue;
-    if (hasNonTextPayload(message.content)) continue;
-    if (classifyToolFailure(messageText(message.content)) === "diagnostic") continue;
+    if (message?.role !== "toolResult") continue;
+    const nonText = hasNonTextPayload(message.content);
+    const text = messageText(message.content);
+    const toolName = message.toolName ?? message.name;
+    if (!nonText && message.isError !== true) {
+      const normalized = normalizeGrepOutput(text, toolName);
+      if (normalized !== text) normalizedEntryText.set(entry.id, normalized);
+    }
+    if (message.isError !== true) continue;
+    if (nonText) continue;
+    if (classifyToolFailure(text) === "diagnostic") continue;
     droppedEntryIds.add(entry.id);
     if (typeof message.toolCallId === "string" && message.toolCallId.length > 0) {
       droppedCallIds.add(message.toolCallId);
     }
   }
-  return { droppedEntryIds, droppedCallIds };
+  return { droppedEntryIds, droppedCallIds, normalizedEntryText };
+}
+function replaceMessageText(message, text) {
+  if (messageText(message.content) === text) return null;
+  if (typeof message.content === "string") return { ...message, content: text };
+  if (!Array.isArray(message.content)) return null;
+  const blocks = message.content;
+  const textIndex = blocks.findIndex((block) => block?.type === "text" && typeof block.text === "string");
+  if (textIndex < 0) return null;
+  const nextBlocks = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (i === textIndex) nextBlocks.push({ ...block, text });
+    else if (block?.type !== "text") nextBlocks.push(block);
+  }
+  return { ...message, content: nextBlocks };
 }
 function applyResumeCleanup(entries, plan) {
-  if (plan.droppedEntryIds.size === 0 && plan.droppedCallIds.size === 0) return entries;
+  if (plan.droppedEntryIds.size === 0 && plan.droppedCallIds.size === 0 && plan.normalizedEntryText.size === 0) {
+    return entries;
+  }
   let changed = false;
   const out = [];
   for (const entry of entries) {
@@ -14279,16 +14352,27 @@ function applyResumeCleanup(entries, plan) {
       changed = true;
       continue;
     }
-    if (entry.type === "message" && plan.droppedCallIds.size > 0) {
+    if (entry.type === "message") {
       const message = entry.message;
-      if (message?.role === "assistant" && Array.isArray(message.content)) {
-        const blocks = message.content;
-        const kept = blocks.filter((block) => !(block?.type === "toolCall" && typeof block.id === "string" && plan.droppedCallIds.has(block.id)));
-        if (kept.length !== blocks.length) {
+      if (plan.normalizedEntryText.has(entry.id)) {
+        const normalized = plan.normalizedEntryText.get(entry.id) ?? "";
+        const replaced = replaceMessageText(message, normalized);
+        if (replaced) {
           changed = true;
-          if (kept.length === 0) continue;
-          out.push({ ...entry, message: { ...message, content: kept } });
+          out.push({ ...entry, message: replaced });
           continue;
+        }
+      }
+      if (plan.droppedCallIds.size > 0) {
+        if (message?.role === "assistant" && Array.isArray(message.content)) {
+          const blocks = message.content;
+          const kept = blocks.filter((block) => !(block?.type === "toolCall" && typeof block.id === "string" && plan.droppedCallIds.has(block.id)));
+          if (kept.length !== blocks.length) {
+            changed = true;
+            if (kept.length === 0) continue;
+            out.push({ ...entry, message: { ...message, content: kept } });
+            continue;
+          }
         }
       }
     }

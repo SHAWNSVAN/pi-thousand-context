@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
-import { applyResumeCleanup, classifyToolFailure, planResumeCleanup } from "../src/session-cleanup.js";
+import { applyResumeCleanup, classifyToolFailure, formatGrepMatch, normalizeGrepOutput, planResumeCleanup } from "../src/session-cleanup.js";
 import { createRuntime } from "../src/runtime.js";
 import { createAcpExtension } from "../src/index.js";
 
@@ -52,6 +52,61 @@ test("failure classification covers empty, timeout, cancelled, stderr, and diagn
   assert.equal(classifyToolFailure("src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'."), "diagnostic");
   assert.equal(classifyToolFailure("FAIL tests/a.test.ts\nAssertionError [ERR_ASSERTION]: expected 1 to equal 2"), "diagnostic");
   assert.equal(classifyToolFailure("Command timed out after 30s\nstderr: Killed"), "diagnostic");
+});
+
+test("non-text payloads stay even when accompanied by low-information failure text", () => {
+  const entries: SessionEntry[] = [
+    userEntry("u1", "look"),
+    assistantCalls("a1", [{ id: "tc-img", name: "read" }]),
+    toolEntry("t1", "tc-img", "read", [
+      { type: "text", text: "Command timed out after 30000ms" },
+      { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+    ], true),
+    assistantCalls("a2", [{ id: "tc-img-only", name: "read" }]),
+    toolEntry("t2", "tc-img-only", "read", [{ type: "image", data: "x" }], true),
+  ];
+  const before = JSON.stringify(entries);
+  const plan = planResumeCleanup(entries);
+  assert.equal(plan.droppedEntryIds.size, 0);
+  assert.equal(plan.droppedCallIds.size, 0);
+  const view = applyResumeCleanup(entries, plan);
+  assert.equal(view, entries);
+  assert.equal(JSON.stringify(entries), before);
+  assert.ok(JSON.stringify(view).includes("image/png"));
+});
+
+test("historical grep normalization removes context rows and emits canonical matches", () => {
+  const raw = [
+    "src/a.ts-1- before context",
+    "src/a.ts:2: match one",
+    "src/a.ts-3- after context",
+    "src/b.ts:9:match two",
+    "src/b.ts-10- context",
+  ].join("\n");
+  const expected = "src/a.ts:2: match one\nsrc/b.ts:9: match two";
+  assert.equal(formatGrepMatch("src/a.ts", 2, "match one"), "src/a.ts:2: match one");
+  assert.equal(normalizeGrepOutput(raw, "grep"), expected);
+  assert.equal(normalizeGrepOutput("No matches found", "grep"), "No matches found");
+  assert.equal(normalizeGrepOutput("error: not grep\nfoo-1- bar", "bash"), "error: not grep\nfoo-1- bar");
+  assert.equal(normalizeGrepOutput(""), "");
+
+  const entries: SessionEntry[] = [
+    userEntry("u1", "search"),
+    assistantCalls("a1", [{ id: "tc-grep", name: "grep" }]),
+    toolEntry("t1", "tc-grep", "grep", raw, false),
+  ];
+  const before = JSON.stringify(entries);
+  const plan = planResumeCleanup(entries);
+  const view = applyResumeCleanup(entries, plan);
+  const message = (view[2] as SessionMessageEntry).message as { content: Array<{ text: string }> };
+  assert.equal(message.content[0]?.text, expected);
+  assert.equal(JSON.stringify(entries), before, "persisted grep entry stays untouched");
+  assert.equal(applyResumeCleanup(view, plan), view, "grep normalization is idempotent");
+});
+
+test("historical bash grep output also drops context rows", () => {
+  const raw = "src/a.ts-1- before\nsrc/a.ts:2: hit\nsrc/a.ts-3- after\n";
+  assert.equal(normalizeGrepOutput(raw, "bash"), "src/a.ts:2: hit\n");
 });
 
 test("resume cleanup drops only low-information failures and keeps diagnostics", () => {
@@ -252,4 +307,22 @@ test("lifecycle: startup keeps history, resume omits only low-information failur
   const resumedVisible = messageText(await resumed.context());
   assert.ok(!resumedVisible.includes("Command timed out after 30000ms"));
   assert.ok(resumedVisible.includes("error TS2322"), "diagnostic failure stays visible");
+});
+
+test("lifecycle: historical grep context removal happens only on resume", async () => {
+  const entries = (): SessionEntry[] => [
+    userEntry("u1", "search files"),
+    assistantCalls("a1", [{ id: "tc-grep", name: "grep" }]),
+    toolEntry("t1", "tc-grep", "grep", "src/a.ts-1- context row\nsrc/a.ts:2: match row", false),
+  ];
+  const startup = lifecycleHarness(entries(), "grep-lifecycle-startup");
+  await startup.start("startup");
+  const startupVisible = messageText(await startup.context());
+  assert.ok(startupVisible.includes("context row"));
+
+  const resumed = lifecycleHarness(entries(), "grep-lifecycle-resume");
+  await resumed.start("resume");
+  const resumedVisible = messageText(await resumed.context());
+  assert.ok(!resumedVisible.includes("context row"));
+  assert.ok(resumedVisible.includes("src/a.ts:2: match row"));
 });
