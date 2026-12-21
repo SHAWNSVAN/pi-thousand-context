@@ -1,7 +1,7 @@
 import {
   SIDECAR_SCHEMA_VERSION,
   sidecarProducer
-} from "./chunk-I64W6XRW.js";
+} from "./chunk-YBJ7WIMC.js";
 export {
   SIDECAR_SCHEMA_VERSION,
   sidecarProducer

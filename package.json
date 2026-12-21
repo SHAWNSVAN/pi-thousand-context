@@ -1,6 +1,6 @@
 {
 	"name": "@shawn-svan/pi-thousand-context",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Personal fork of billion-context-pi-lean for Pi: long-session context compression retuned for 1M-token windows, short always-on prompt.",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
