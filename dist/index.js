@@ -14218,6 +14218,7 @@ function keptCompressThinkingTokens(messages, cfg) {
 }
 
 // src/session-cleanup.ts
+var FILE_TOOL_NAMES = /* @__PURE__ */ new Set(["read", "edit", "write"]);
 var TIMEOUT_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:timed?\s*out|timeout|etimedout|deadline exceeded)(?:\s+(?:after|in)\s+\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds)?|m|min(?:utes)?))?[.!]?$/i;
 var CANCELLED_LINE = /^(?:(?:error|command|process|operation|request|tool|bash)\s*[: ]\s*)?(?:cancel+ed|abort(?:ed)?|interrupt(?:ed)?|terminated)(?:\s+by\s+(?:user|signal|host))?(?:\s*\((?:sigint|sigterm|abort_err)\))?[.!]?$/i;
 var SIGNAL_LINE = /^(?:sigint|sigterm)$/i;
@@ -14301,14 +14302,67 @@ function normalizeGrepOutput(text, toolName) {
   }
   return text;
 }
+function toolCallPath(arguments_) {
+  let value = arguments_;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return void 0;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const path10 = value.path;
+  if (typeof path10 !== "string" || path10.trim().length === 0) return void 0;
+  return path10;
+}
+function fileCallIndex(entries) {
+  const calls = /* @__PURE__ */ new Map();
+  const ambiguous = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const raw of message.content) {
+      const block = raw;
+      if (block?.type !== "toolCall" || typeof block.id !== "string" || block.id.length === 0) continue;
+      if (typeof block.name !== "string" || !FILE_TOOL_NAMES.has(block.name)) continue;
+      if (calls.has(block.id)) {
+        ambiguous.add(block.id);
+        continue;
+      }
+      calls.set(block.id, { name: block.name, path: toolCallPath(block.arguments) });
+    }
+  }
+  return { calls, ambiguous };
+}
 function planResumeCleanup(entries) {
   const droppedEntryIds = /* @__PURE__ */ new Set();
   const droppedCallIds = /* @__PURE__ */ new Set();
   const normalizedEntryText = /* @__PURE__ */ new Map();
+  const { calls, ambiguous } = fileCallIndex(entries);
+  const resultPaths = /* @__PURE__ */ new Map();
+  const latestByPath = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message?.role !== "toolResult" || message.isError === true) continue;
+    const callId = typeof message.toolCallId === "string" ? message.toolCallId : "";
+    if (ambiguous.has(callId)) continue;
+    const call = calls.get(callId);
+    if (!call?.path) continue;
+    resultPaths.set(entry.id, call.path);
+    latestByPath.set(call.path, entry.id);
+  }
   for (const entry of entries) {
     if (entry.type !== "message") continue;
     const message = entry.message;
     if (message?.role !== "toolResult") continue;
+    const path10 = resultPaths.get(entry.id);
+    if (path10 !== void 0 && latestByPath.get(path10) !== entry.id) {
+      normalizedEntryText.set(entry.id, `[expired: ${path10}]`);
+      continue;
+    }
     const nonText = hasNonTextPayload(message.content);
     const text = messageText(message.content);
     const toolName = message.toolName ?? message.name;
@@ -14330,16 +14384,7 @@ function replaceMessageText(message, text) {
   if (messageText(message.content) === text) return null;
   if (typeof message.content === "string") return { ...message, content: text };
   if (!Array.isArray(message.content)) return null;
-  const blocks = message.content;
-  const textIndex = blocks.findIndex((block) => block?.type === "text" && typeof block.text === "string");
-  if (textIndex < 0) return null;
-  const nextBlocks = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    if (i === textIndex) nextBlocks.push({ ...block, text });
-    else if (block?.type !== "text") nextBlocks.push(block);
-  }
-  return { ...message, content: nextBlocks };
+  return { ...message, content: [{ type: "text", text }] };
 }
 function applyResumeCleanup(entries, plan) {
   if (plan.droppedEntryIds.size === 0 && plan.droppedCallIds.size === 0 && plan.normalizedEntryText.size === 0) {

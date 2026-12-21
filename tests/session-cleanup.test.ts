@@ -19,11 +19,11 @@ function userEntry(id: string, text: string): SessionMessageEntry {
   return msgEntry(id, { role: "user", content: text, timestamp: 1 });
 }
 
-function assistantCalls(id: string, calls: Array<{ id: string; name: string }>): SessionMessageEntry {
+function assistantCalls(id: string, calls: Array<{ id: string; name: string; arguments?: unknown }>): SessionMessageEntry {
   return msgEntry(id, {
     role: "assistant",
     content: [
-      ...calls.map((call) => ({ type: "toolCall", id: call.id, name: call.name, arguments: {} })),
+      ...calls.map((call) => ({ type: "toolCall", id: call.id, name: call.name, arguments: call.arguments ?? {} })),
     ],
     timestamp: 1,
   });
@@ -283,6 +283,95 @@ function lifecycleHarness(entries: any[], sid: string) {
   };
 }
 
+test("stale file placeholders replace superseded read/edit/write results", () => {
+  const entries: SessionEntry[] = [
+    userEntry("u1", "inspect files"),
+    assistantCalls("a1", [{ id: "tc-old-read", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t1", "tc-old-read", "read", "old a contents", false),
+    assistantCalls("a2", [{ id: "tc-new-read", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t2", "tc-new-read", "read", "new a contents", false),
+    assistantCalls("a3", [{ id: "tc-edit-b", name: "edit", arguments: { path: "src/b.ts" } }]),
+    toolEntry("t3", "tc-edit-b", "edit", "edited b", false),
+    assistantCalls("a4", [{ id: "tc-write-b", name: "write", arguments: { path: "src/b.ts" } }]),
+    toolEntry("t4", "tc-write-b", "write", "wrote b", false),
+    assistantCalls("a5", [{ id: "tc-write-c", name: "write", arguments: { path: "src/c.ts" } }]),
+    toolEntry("t5", "tc-write-c", "write", "wrote c", false),
+    assistantCalls("a6", [{ id: "tc-edit-c", name: "edit", arguments: { path: "src/c.ts" } }]),
+    toolEntry("t6", "tc-edit-c", "edit", "edited c", false),
+    assistantCalls("a7", [{ id: "tc-other", name: "read", arguments: { path: "src/unrelated.ts" } }]),
+    toolEntry("t7", "tc-other", "read", "unrelated contents", false),
+  ];
+  const before = JSON.stringify(entries);
+  const plan = planResumeCleanup(entries);
+  assert.deepEqual([...plan.normalizedEntryText.keys()].sort(), ["t1", "t3", "t5"]);
+  assert.equal(plan.normalizedEntryText.get("t1"), "[expired: src/a.ts]");
+  assert.equal(plan.normalizedEntryText.get("t3"), "[expired: src/b.ts]");
+  assert.equal(plan.normalizedEntryText.get("t5"), "[expired: src/c.ts]");
+  assert.equal(plan.droppedEntryIds.size, 0);
+  assert.equal(plan.droppedCallIds.size, 0);
+
+  const view = applyResumeCleanup(entries, plan);
+  const textOf = (id: string) => {
+    const entry = view.find((candidate) => candidate.id === id) as SessionMessageEntry;
+    return (entry.message as { content: Array<{ text: string }> }).content[0]?.text;
+  };
+  assert.equal(textOf("t1"), "[expired: src/a.ts]");
+  assert.equal(textOf("t2"), "new a contents", "latest read stays verbatim");
+  assert.equal(textOf("t3"), "[expired: src/b.ts]");
+  assert.equal(textOf("t4"), "wrote b", "latest write stays verbatim");
+  assert.equal(textOf("t5"), "[expired: src/c.ts]");
+  assert.equal(textOf("t6"), "edited c", "latest edit stays verbatim");
+  assert.equal(textOf("t7"), "unrelated contents", "unrelated path stays verbatim");
+  assert.deepEqual(view.map((entry) => entry.id), entries.map((entry) => entry.id), "message references and call pairs remain");
+  const staleCall = (((view.find((entry) => entry.id === "a1") as SessionMessageEntry).message as { content: Array<{ id?: string }> }).content[0]);
+  assert.equal(staleCall?.id, "tc-old-read");
+  assert.equal(JSON.stringify(entries), before, "persisted entries stay untouched");
+  assert.equal(applyResumeCleanup(view, plan), view, "placeholder projection is idempotent");
+});
+
+test("failed and ambiguous file calls cannot supersede successful results", () => {
+  const entries: SessionEntry[] = [
+    userEntry("u1", "edit files"),
+    assistantCalls("a1", [{ id: "tc-read-ok", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t1", "tc-read-ok", "read", "good a contents", false),
+    assistantCalls("a2", [{ id: "tc-read-fail", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t2", "tc-read-fail", "read", "src/a.ts(1,1): error TS1005", true),
+    assistantCalls("a3", [{ id: "tc-edit-missing", name: "edit", arguments: {} }]),
+    toolEntry("t3", "tc-edit-missing", "edit", "missing path result", false),
+    assistantCalls("a4", [{ id: "tc-write-bad", name: "write", arguments: { path: 42 } }]),
+    toolEntry("t4", "tc-write-bad", "write", "ambiguous path result", false),
+    assistantCalls("a5", [{ id: "tc-read-ok2", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t5", "tc-read-ok2", "read", "newer a contents", false),
+    assistantCalls("a6", [{ id: "tc-write-ok", name: "write", arguments: { path: "src/b.ts" } }]),
+    toolEntry("t6", "tc-write-ok", "write", "wrote b", false),
+    assistantCalls("a7", [{ id: "tc-edit-fail-b", name: "edit", arguments: { path: "src/b.ts" } }]),
+    toolEntry("t7", "tc-edit-fail-b", "edit", "failed edit of b", true),
+  ];
+  const before = JSON.stringify(entries);
+  const plan = planResumeCleanup(entries);
+  assert.equal(plan.normalizedEntryText.get("t1"), "[expired: src/a.ts]");
+  assert.equal(plan.normalizedEntryText.has("t2"), false, "diagnostic failure is preserved");
+  assert.equal(plan.normalizedEntryText.has("t3"), false, "missing path is ambiguous");
+  assert.equal(plan.normalizedEntryText.has("t4"), false, "non-string path is ambiguous");
+  assert.equal(plan.normalizedEntryText.has("t5"), false, "latest successful read stays");
+  assert.equal(plan.normalizedEntryText.has("t6"), false, "failed edit cannot supersede successful write");
+  assert.equal(plan.normalizedEntryText.has("t7"), false);
+  assert.equal(plan.droppedEntryIds.size, 0);
+
+  const view = applyResumeCleanup(entries, plan);
+  const contentOf = (id: string) => JSON.stringify((view.find((entry) => entry.id === id) as SessionMessageEntry).message);
+  assert.ok(!contentOf("t1").includes("good a contents"));
+  assert.ok(contentOf("t1").includes("[expired: src/a.ts]"));
+  assert.ok(contentOf("t2").includes("error TS1005"));
+  assert.ok(contentOf("t3").includes("missing path result"));
+  assert.ok(contentOf("t4").includes("ambiguous path result"));
+  assert.ok(contentOf("t5").includes("newer a contents"));
+  assert.ok(contentOf("t6").includes("wrote b"));
+  assert.ok(contentOf("t7").includes("failed edit of b"));
+  assert.equal(JSON.stringify(entries), before);
+  assert.equal(applyResumeCleanup(view, plan), view);
+});
+
 const lifecycleEntries = (): SessionEntry[] => [
   userEntry("u1", "run the checks"),
   assistantCalls("a1", [{ id: "tc-timeout", name: "bash" }]),
@@ -325,4 +414,38 @@ test("lifecycle: historical grep context removal happens only on resume", async 
   const resumedVisible = messageText(await resumed.context());
   assert.ok(!resumedVisible.includes("context row"));
   assert.ok(resumedVisible.includes("src/a.ts:2: match row"));
+});
+
+test("lifecycle: stale file placeholders apply only on resume and leave later live reads alone", async () => {
+  const entries: SessionEntry[] = [
+    userEntry("u1", "read a.ts"),
+    assistantCalls("a1", [{ id: "tc-old", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t1", "tc-old", "read", "old read body", false),
+    assistantCalls("a2", [{ id: "tc-write", name: "write", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t2", "tc-write", "write", "write summary", false),
+  ];
+
+  const startup = lifecycleHarness(entries, "stale-lifecycle-startup");
+  await startup.start("startup");
+  const startupVisible = messageText(await startup.context());
+  assert.ok(startupVisible.includes("old read body"));
+  assert.ok(!startupVisible.includes("[expired:"));
+
+  const resumed = lifecycleHarness(entries, "stale-lifecycle-resume");
+  await resumed.start("resume");
+  const resumedVisible = messageText(await resumed.context());
+  assert.ok(!resumedVisible.includes("old read body"));
+  assert.ok(resumedVisible.includes("[expired: src/a.ts]"));
+  assert.ok(resumedVisible.includes("write summary"));
+
+  entries.push(
+    assistantCalls("a3", [{ id: "tc-live", name: "read", arguments: { path: "src/a.ts" } }]),
+    toolEntry("t3", "tc-live", "read", "later live read body", false) as SessionMessageEntry,
+  );
+  const afterLive = await resumed.context();
+  const visible = messageText(afterLive);
+  assert.ok(!visible.includes("old read body"));
+  assert.ok(visible.includes("[expired: src/a.ts]"), "old placeholder stays from the frozen resume plan");
+  assert.ok(visible.includes("later live read body"), "later live read is not rescanned or rewritten");
+  assert.ok(entries.some((entry) => entry.id === "t1" && JSON.stringify(entry).includes("old read body")), "persisted entry remains intact");
 });

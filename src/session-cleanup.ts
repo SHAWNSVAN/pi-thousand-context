@@ -11,6 +11,8 @@ type ToolMessage = {
 
 type ContentBlock = { type?: string; id?: string; text?: string };
 
+const FILE_TOOL_NAMES = new Set(["read", "edit", "write"]);
+
 export type ToolFailureKind = "empty" | "timeout" | "cancelled" | "diagnostic";
 
 export interface ResumeCleanupPlan {
@@ -121,14 +123,69 @@ export function normalizeGrepOutput(text: string, toolName?: string): string {
   return text;
 }
 
+function toolCallPath(arguments_: unknown): string | undefined {
+  let value = arguments_;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const path = (value as { path?: unknown }).path;
+  if (typeof path !== "string" || path.trim().length === 0) return undefined;
+  return path;
+}
+
+function fileCallIndex(entries: SessionEntry[]): { calls: Map<string, { name: string; path?: string }>; ambiguous: Set<string> } {
+  const calls = new Map<string, { name: string; path?: string }>();
+  const ambiguous = new Set<string>();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as { role?: string; content?: unknown };
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const raw of message.content as ContentBlock[]) {
+      const block = raw as { type?: string; id?: string; name?: string; arguments?: unknown };
+      if (block?.type !== "toolCall" || typeof block.id !== "string" || block.id.length === 0) continue;
+      if (typeof block.name !== "string" || !FILE_TOOL_NAMES.has(block.name)) continue;
+      if (calls.has(block.id)) {
+        ambiguous.add(block.id);
+        continue;
+      }
+      calls.set(block.id, { name: block.name, path: toolCallPath(block.arguments) });
+    }
+  }
+  return { calls, ambiguous };
+}
+
 export function planResumeCleanup(entries: SessionEntry[]): ResumeCleanupPlan {
   const droppedEntryIds = new Set<string>();
   const droppedCallIds = new Set<string>();
   const normalizedEntryText = new Map<string, string>();
+  const { calls, ambiguous } = fileCallIndex(entries);
+  const resultPaths = new Map<string, string>();
+  const latestByPath = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as ToolMessage;
+    if (message?.role !== "toolResult" || message.isError === true) continue;
+    const callId = typeof message.toolCallId === "string" ? message.toolCallId : "";
+    if (ambiguous.has(callId)) continue;
+    const call = calls.get(callId);
+    if (!call?.path) continue;
+    resultPaths.set(entry.id, call.path);
+    latestByPath.set(call.path, entry.id);
+  }
   for (const entry of entries) {
     if (entry.type !== "message") continue;
     const message = entry.message as ToolMessage;
     if (message?.role !== "toolResult") continue;
+    const path = resultPaths.get(entry.id);
+    if (path !== undefined && latestByPath.get(path) !== entry.id) {
+      normalizedEntryText.set(entry.id, `[expired: ${path}]`);
+      continue;
+    }
     const nonText = hasNonTextPayload(message.content);
     const text = messageText(message.content);
     const toolName = message.toolName ?? message.name;
@@ -151,16 +208,7 @@ function replaceMessageText(message: ToolMessage, text: string): ToolMessage | n
   if (messageText(message.content) === text) return null;
   if (typeof message.content === "string") return { ...message, content: text };
   if (!Array.isArray(message.content)) return null;
-  const blocks = message.content as ContentBlock[];
-  const textIndex = blocks.findIndex((block) => block?.type === "text" && typeof block.text === "string");
-  if (textIndex < 0) return null;
-  const nextBlocks: ContentBlock[] = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    if (i === textIndex) nextBlocks.push({ ...block, text });
-    else if (block?.type !== "text") nextBlocks.push(block as ContentBlock);
-  }
-  return { ...message, content: nextBlocks as unknown };
+  return { ...message, content: [{ type: "text", text }] };
 }
 
 export function applyResumeCleanup(entries: SessionEntry[], plan: ResumeCleanupPlan): SessionEntry[] {
