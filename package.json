@@ -68,7 +68,7 @@
 	"contributors": [
 		"ranxianglei"
 	],
-	"license": "MIT",
+	"license": "SEE LICENSE IN LICENSE",
 	"type": "module",
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
