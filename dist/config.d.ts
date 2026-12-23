@@ -302,5 +302,14 @@ export declare const DEFAULT_MIN_NUDGE_USAGE_PCT: number;
 /** Nearest of 256k/512k/1m; ties resolve to the lower tier. */
 export declare function selectWindowTier(limit: number): FixedWindowPreset;
 export declare function resolveWindowTier(windowPreset: unknown, limit: number): FixedWindowPreset;
-export declare function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string): Config;
+export declare const PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16384;
+export declare const PI_COMPACTION_SAFETY_MARGIN_RATIO = 0.01;
+export declare const PI_COMPACTION_SAFETY_MARGIN_MIN_TOKENS = 1024;
+export interface PiCompactionConstraint {
+    /** Effective Pi Settings from `pi.getSettings()` (compaction section is read). */
+    settings?: unknown;
+    /** Current model contextWindow Pi uses for `shouldCompact`. */
+    contextWindow?: number;
+}
+export declare function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string, piCompaction?: PiCompactionConstraint): Config;
 export declare function parsePercent(v: number | string): number;

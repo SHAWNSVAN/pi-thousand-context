@@ -5,6 +5,7 @@ Only this fork's changes. Earlier history:
 
 ## Unreleased
 
+- changed: ACP pressure/emergency/truncate thresholds are now capped below Pi's built-in auto-compaction threshold (`contextWindow - reserveTokens`, honoring `compaction.enabled`, `compaction.reserveTokens`, and `compaction.modelOverrides["provider/model"]`, defaulting to Pi's 16384 reserve with a safety margin). This removes the 256k-tier gap where Pi's abortable auto-compaction could fire before ACP's own thresholds; 512k/1m presets and `compaction.enabled=false` are unchanged.
 - feat: on session resume, superseded `read` / `edit` / `write` results for the same path collapse to a one-line `[expired: path]` placeholder in the model-facing view; persisted session entries stay untouched.
 - changed: tuning is now three fixed window presets (`256k` / `512k` / `1m`) selected by the nearest standard window, with user-level `acp.json` `windowPreset` (`auto`, `256k`, `512k`, `1m`) to override. Replaces the single large-window switch; explicit compression overrides still win.
 - changed: project-local `.pi/acp.json` and `.pi/acp/packs` are no longer read; config and prompt packs are user-level only (`~/.pi/acp.json`, `~/.pi/acp/packs`).

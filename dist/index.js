@@ -9401,7 +9401,16 @@ function resolveWindowTier(windowPreset, limit) {
   console.warn(`[bcp] invalid windowPreset ${JSON.stringify(windowPreset)} \u2014 falling back to automatic tier selection`);
   return selectWindowTier(limit);
 }
-function resolveConfig(adapter, liveContextLimit, provider, modelId) {
+var PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16384;
+var PI_COMPACTION_SAFETY_MARGIN_RATIO = 0.01;
+var PI_COMPACTION_SAFETY_MARGIN_MIN_TOKENS = 1024;
+function recordOf(value) {
+  return typeof value === "object" && value !== null ? value : void 0;
+}
+function tokenCountOf(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function resolveConfig(adapter, liveContextLimit, provider, modelId, piCompaction) {
   const envLimit = process.env.ACP_MODEL_CONTEXT_LIMIT;
   const envLimitNum = envLimit ? Number(envLimit) : NaN;
   const FALLBACK_LIMIT = 15e4;
@@ -9450,6 +9459,30 @@ function resolveConfig(adapter, liveContextLimit, provider, modelId) {
   }
   if (c.minPressureBenefitTokens !== void 0) {
     config.nudge.minPressureBenefitTokens = c.minPressureBenefitTokens;
+  }
+  if (piCompaction) {
+    const compaction = recordOf(recordOf(piCompaction.settings)?.compaction);
+    if (compaction?.enabled !== false) {
+      const overrides2 = recordOf(compaction?.modelOverrides);
+      const modelKey = provider && modelId ? `${provider}/${modelId}` : void 0;
+      const override = modelKey ? recordOf(overrides2?.[modelKey]) : void 0;
+      const reserveTokens = tokenCountOf(override?.reserveTokens) ?? tokenCountOf(compaction?.reserveTokens) ?? PI_DEFAULT_COMPACTION_RESERVE_TOKENS;
+      const window = piCompaction.contextWindow;
+      if (typeof window === "number" && Number.isFinite(window) && window > 0 && config.modelContextLimit > 0) {
+        const margin = Math.max(
+          PI_COMPACTION_SAFETY_MARGIN_MIN_TOKENS,
+          Math.round(window * PI_COMPACTION_SAFETY_MARGIN_RATIO)
+        );
+        const capTokens = window - reserveTokens - margin;
+        if (capTokens > 0) {
+          const capPct = capTokens / config.modelContextLimit;
+          config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, capPct);
+          config.nudge.emergencyThresholdPct = Math.min(config.nudge.emergencyThresholdPct, capPct);
+          config.truncate.threshold = Math.min(config.truncate.threshold, capPct);
+          config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+        }
+      }
+    }
   }
   return config;
 }
@@ -20549,7 +20582,7 @@ function pruneOrphanRefs(state, messages) {
   }
 }
 var MAX_COMPRESS_ATTEMPTS = 3;
-function createRuntime(adapter) {
+function createRuntime(adapter, options = {}) {
   const core = withBranchGuard(createCore({
     // CJK-aware base counter (kernel default); the meter's real-scale floor
     // (src/index.ts) covers provider-anchored calibration.
@@ -20814,7 +20847,17 @@ function createRuntime(adapter) {
   }
   function configFor(ctx) {
     const m2 = ctx.model;
-    return resolveConfig(adapterRef, liveContextLimit(ctx), m2?.provider, m2?.id);
+    let piCompaction;
+    if (options.getPiSettings) {
+      let settings2;
+      try {
+        settings2 = options.getPiSettings();
+      } catch {
+        settings2 = void 0;
+      }
+      piCompaction = { settings: settings2, contextWindow: m2?.contextWindow };
+    }
+    return resolveConfig(adapterRef, liveContextLimit(ctx), m2?.provider, m2?.id, piCompaction);
   }
   function reasoningDropFor(ctx) {
     const m2 = ctx.model;
@@ -23472,7 +23515,11 @@ function createAcpExtension(adapter = {}) {
       console.log("[bcp] disabled: enabled=false \u2014 ACP tools and system prompt off; Pi's native context management is in control");
       return;
     }
-    const runtime = createRuntime(adapter);
+    const settingsApi = pi;
+    const runtime = createRuntime(
+      adapter,
+      typeof settingsApi.getSettings === "function" ? { getPiSettings: () => settingsApi.getSettings() } : void 0
+    );
     let standDownWarned = false;
     const standDownIfProxied = (ctx) => {
       const nativeHost = process.env.BILLION_CONTEXT_NATIVE || void 0;

@@ -433,7 +433,26 @@ export function resolveWindowTier(windowPreset: unknown, limit: number): FixedWi
   return selectWindowTier(limit);
 }
 
-export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string): Config {
+export const PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384;
+export const PI_COMPACTION_SAFETY_MARGIN_RATIO = 0.01;
+export const PI_COMPACTION_SAFETY_MARGIN_MIN_TOKENS = 1024;
+
+export interface PiCompactionConstraint {
+  /** Effective Pi Settings from `pi.getSettings()` (compaction section is read). */
+  settings?: unknown;
+  /** Current model contextWindow Pi uses for `shouldCompact`. */
+  contextWindow?: number;
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+function tokenCountOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, provider?: string, modelId?: string, piCompaction?: PiCompactionConstraint): Config {
   const envLimit = process.env.ACP_MODEL_CONTEXT_LIMIT;
   const envLimitNum = envLimit ? Number(envLimit) : NaN;
   const FALLBACK_LIMIT = 150_000;
@@ -504,6 +523,33 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
   }
   if (c.minPressureBenefitTokens !== undefined) {
     config.nudge.minPressureBenefitTokens = c.minPressureBenefitTokens;
+  }
+  if (piCompaction) {
+    const compaction = recordOf(recordOf(piCompaction.settings)?.compaction);
+    if (compaction?.enabled !== false) {
+      const overrides = recordOf(compaction?.modelOverrides);
+      const modelKey = provider && modelId ? `${provider}/${modelId}` : undefined;
+      const override = modelKey ? recordOf(overrides?.[modelKey]) : undefined;
+      const reserveTokens =
+        tokenCountOf(override?.reserveTokens) ??
+        tokenCountOf(compaction?.reserveTokens) ??
+        PI_DEFAULT_COMPACTION_RESERVE_TOKENS;
+      const window = piCompaction.contextWindow;
+      if (typeof window === "number" && Number.isFinite(window) && window > 0 && config.modelContextLimit > 0) {
+        const margin = Math.max(
+          PI_COMPACTION_SAFETY_MARGIN_MIN_TOKENS,
+          Math.round(window * PI_COMPACTION_SAFETY_MARGIN_RATIO),
+        );
+        const capTokens = window - reserveTokens - margin;
+        if (capTokens > 0) {
+          const capPct = capTokens / config.modelContextLimit;
+          config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, capPct);
+          config.nudge.emergencyThresholdPct = Math.min(config.nudge.emergencyThresholdPct, capPct);
+          config.truncate.threshold = Math.min(config.truncate.threshold, capPct);
+          config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+        }
+      }
+    }
   }
   return config;
 }

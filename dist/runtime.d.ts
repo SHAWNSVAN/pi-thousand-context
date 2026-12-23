@@ -175,4 +175,8 @@ export interface AcpRuntime {
 }
 /** Max FAILED compress calls per user turn before the nudge circuit breaker engages. */
 export declare const MAX_COMPRESS_ATTEMPTS = 3;
-export declare function createRuntime(adapter: AdapterConfig): AcpRuntime;
+export interface RuntimeOptions {
+    /** Read Pi's effective Settings (via pi.getSettings) for compaction thresholds. */
+    getPiSettings?: () => unknown;
+}
+export declare function createRuntime(adapter: AdapterConfig, options?: RuntimeOptions): AcpRuntime;

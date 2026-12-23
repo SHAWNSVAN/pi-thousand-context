@@ -82,6 +82,14 @@ Explicit values in `acp.json` win over preset defaults. Settings under
 `compress` resolve per field, with model overrides over provider overrides over
 global settings.
 
+When Pi's built-in compaction is enabled, the pressure, emergency, and truncate
+thresholds are also capped below Pi's trigger (`contextWindow - reserveTokens`,
+using `compaction.reserveTokens` / `compaction.modelOverrides["provider/model"]`
+and Pi's 16384 default) with a safety margin, so Pi's abortable auto-compaction
+is not crossed first. This only lowers the `256k` tier's emergency/truncate
+thresholds in practice; `512k` and `1m` stay as listed above, and
+`compaction.enabled=false` disables the cap.
+
 Additional settings:
 
 - `compress.minNudgeUsagePct` sets the soft growth-nudge floor (ratio or percent

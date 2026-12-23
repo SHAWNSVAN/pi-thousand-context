@@ -72,6 +72,12 @@ Pi 会话。
 `acp.json` 中的显式值优先于档位默认值。`compress` 下的设置按字段解析，优先级为
 模型 > provider > 全局。
 
+Pi 内置自动压缩启用时，压力、紧急和截断阈值还会额外限制在 Pi 的触发阈值
+（`contextWindow - reserveTokens`，读取 `compaction.reserveTokens` /
+`compaction.modelOverrides["provider/model"]`，缺省为 Pi 默认 16384）以下并留安全边距，
+避免 Pi 先触发可被取消的自动压缩。实际只压低 `256k` 档位的紧急/截断阈值；`512k` 和
+`1m` 保持上表值，`compaction.enabled=false` 时不施加该限制。
+
 其他设置：
 
 - `compress.minNudgeUsagePct` 设置软增长 nudge 的地板（支持比例或百分比字符串）。

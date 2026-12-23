@@ -84,7 +84,12 @@ export function createAcpExtension(adapter: AdapterConfig = {}): ExtensionFactor
       console.log("[bcp] disabled: enabled=false — ACP tools and system prompt off; Pi's native context management is in control");
       return;
     }
-    const runtime = createRuntime(adapter);
+    // getSettings is available in newer Pi hosts; read it lazily so live edits apply.
+    const settingsApi = pi as unknown as { getSettings?: () => unknown };
+    const runtime = createRuntime(
+      adapter,
+      typeof settingsApi.getSettings === "function" ? { getPiSettings: () => settingsApi.getSettings!() } : undefined,
+    );
     // Double-compression guards (#296, #461): exactly one side may own
     // compression. Three signals, ALL checked lazily on every event because
     // none can be trusted at factory time:

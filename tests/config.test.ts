@@ -403,3 +403,79 @@ test("resolveConfig sizes the recent zone from preserveRecentMessages / preserve
   const host = resolveConfig({ preserveRecentTokens: 20_000, coreOverrides: { preserveRecentTokens: 0 } }, 200_000);
   assert.equal(host.preserveRecentTokens, 0, "code-level coreOverrides still win");
 });
+
+// --- Pi built-in compaction threshold ceiling --------------------------------
+
+test("256k preset thresholds stay below Pi's default compaction threshold", () => {
+  const window = 256_000;
+  const cfg = resolveConfig({}, window, undefined, undefined, { settings: {}, contextWindow: window });
+  const piThreshold = window - 16_384;
+  assert.ok(cfg.nudge.maxContextLimitPct * window < piThreshold);
+  assert.ok(cfg.nudge.emergencyThresholdPct * window < piThreshold);
+  assert.ok(cfg.truncate.threshold * window < piThreshold);
+  assert.ok(cfg.nudge.emergencyThresholdPct < 0.95, "256k emergency threshold must be pulled down");
+  assert.equal(cfg.nudge.maxContextLimitPct, 0.75, "pressure threshold was already safe");
+});
+
+test("512k and 1m preset thresholds remain unchanged because they are already below Pi's threshold", () => {
+  const w512 = 512_000;
+  const c512 = resolveConfig({}, w512, undefined, undefined, { settings: {}, contextWindow: w512 });
+  assert.equal(c512.nudge.emergencyThresholdPct, 0.9);
+  assert.equal(c512.truncate.threshold, 0.9);
+  assert.equal(c512.nudge.maxContextLimitPct, 0.7);
+  const w1m = 1_000_000;
+  const c1m = resolveConfig({}, w1m, undefined, undefined, { settings: {}, contextWindow: w1m });
+  assert.equal(c1m.nudge.emergencyThresholdPct, 0.85);
+  assert.equal(c1m.truncate.threshold, 0.85);
+  assert.equal(c1m.nudge.maxContextLimitPct, 0.65);
+});
+
+test("missing reserveTokens defaults to Pi's 16384 and modelOverrides override the keyed provider/model", () => {
+  const window = 256_000;
+  const defaulted = resolveConfig({}, window, "p", "m", { settings: { compaction: {} }, contextWindow: window });
+  const explicit = resolveConfig({}, window, "p", "m", {
+    settings: { compaction: { reserveTokens: 16_384 } },
+    contextWindow: window,
+  });
+  assert.equal(defaulted.truncate.threshold, explicit.truncate.threshold);
+  const overridden = resolveConfig({}, window, "p", "m", {
+    settings: {
+      compaction: {
+        reserveTokens: 16_384,
+        modelOverrides: { "p/m": { reserveTokens: 60_000 }, "p/other": { reserveTokens: 1 } },
+      },
+    },
+    contextWindow: window,
+  });
+  assert.ok(overridden.truncate.threshold * window < window - 60_000, "override tightens the ceiling");
+  assert.ok(overridden.nudge.maxContextLimitPct * window < window - 60_000, "pressure threshold is capped too");
+  assert.equal(overridden.truncate.threshold, overridden.nudge.emergencyThresholdPct);
+});
+
+test("compaction disabled leaves ACP preset thresholds unchanged", () => {
+  const window = 256_000;
+  const cfg = resolveConfig({}, window, undefined, undefined, {
+    settings: { compaction: { enabled: false, reserveTokens: 16_384 } },
+    contextWindow: window,
+  });
+  assert.equal(cfg.nudge.maxContextLimitPct, 0.75);
+  assert.equal(cfg.nudge.emergencyThresholdPct, 0.95);
+  assert.equal(cfg.truncate.threshold, 0.95);
+});
+
+test("missing or abnormal contextWindow/reserveTokens do not break threshold resolution", () => {
+  const base = resolveConfig({}, 256_000, undefined, undefined, { settings: {}, contextWindow: undefined });
+  assert.equal(base.nudge.emergencyThresholdPct, 0.95);
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const cfg = resolveConfig({}, 256_000, undefined, undefined, { settings: {}, contextWindow: bad });
+    assert.equal(cfg.nudge.emergencyThresholdPct, 0.95, `window ${bad} skips the ceiling`);
+  }
+  const badReserve = resolveConfig({}, 256_000, "p", "m", {
+    settings: { compaction: { reserveTokens: -5, modelOverrides: { "p/m": { reserveTokens: Number.NaN } } } },
+    contextWindow: 256_000,
+  });
+  const defaulted = resolveConfig({}, 256_000, "p", "m", { settings: {}, contextWindow: 256_000 });
+  assert.equal(badReserve.truncate.threshold, defaulted.truncate.threshold);
+  const tinyWindow = resolveConfig({}, 1_000, undefined, undefined, { settings: {}, contextWindow: 1_000 });
+  assert.equal(tinyWindow.truncate.threshold, 0.95, "window smaller than reserve is left alone");
+});

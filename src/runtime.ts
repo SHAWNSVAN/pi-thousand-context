@@ -193,7 +193,12 @@ function pruneOrphanRefs(state: CompressionState, messages: ReturnType<typeof en
 /** Max FAILED compress calls per user turn before the nudge circuit breaker engages. */
 export const MAX_COMPRESS_ATTEMPTS = 3;
 
-export function createRuntime(adapter: AdapterConfig): AcpRuntime {
+export interface RuntimeOptions {
+  /** Read Pi's effective Settings (via pi.getSettings) for compaction thresholds. */
+  getPiSettings?: () => unknown;
+}
+
+export function createRuntime(adapter: AdapterConfig, options: RuntimeOptions = {}): AcpRuntime {
   // Lean: withBranchGuard keeps blocks whose range was partly left on another
   // branch inactive (see branch-guard.ts).
   const core = withBranchGuard(createCore({
@@ -489,8 +494,18 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
   }
 
   function configFor(ctx: ExtensionContext): Config {
-    const m = ctx.model as { provider?: string; id?: string } | undefined;
-    return resolveConfig(adapterRef, liveContextLimit(ctx), m?.provider, m?.id);
+    const m = ctx.model as { provider?: string; id?: string; contextWindow?: number } | undefined;
+    let piCompaction: { settings: unknown; contextWindow?: number } | undefined;
+    if (options.getPiSettings) {
+      let settings: unknown;
+      try {
+        settings = options.getPiSettings();
+      } catch {
+        settings = undefined;
+      }
+      piCompaction = { settings, contextWindow: m?.contextWindow };
+    }
+    return resolveConfig(adapterRef, liveContextLimit(ctx), m?.provider, m?.id, piCompaction);
   }
 
   function reasoningDropFor(ctx: ExtensionContext): Required<CompressReasoningConfig> {
