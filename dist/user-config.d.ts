@@ -5,6 +5,7 @@ import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
 import type { ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
+import type { CostPruneConfig } from "./cost-prune.js";
 /** User-facing config keys (subset of AdapterConfig). Loaded only from
  *  ~/.<CONFIG_DIR_NAME>/acp.json; project-local files are ignored. */
 export interface UserAcpConfig {
@@ -24,6 +25,7 @@ export interface UserAcpConfig {
     idleCompact?: boolean | IdleCompactConfig;
     repetitionGuard?: boolean | RepetitionGuardConfig;
     degenerationGuard?: boolean | DegenerationGuardConfig;
+    costPrune?: boolean | CostPruneConfig;
     prompts?: Partial<Prompts>;
     acknowledgePromptsRisk?: boolean;
     promptSections?: PiPromptSections;

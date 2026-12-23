@@ -9,6 +9,7 @@ import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
 import type { ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
+import type { CostPruneConfig } from "./cost-prune.js";
 import { debug } from "./log.js";
 
 /** User-facing config keys (subset of AdapterConfig). Loaded only from
@@ -30,6 +31,7 @@ export interface UserAcpConfig {
   idleCompact?: boolean | IdleCompactConfig;
   repetitionGuard?: boolean | RepetitionGuardConfig;
   degenerationGuard?: boolean | DegenerationGuardConfig;
+  costPrune?: boolean | CostPruneConfig;
   prompts?: Partial<Prompts>;
   acknowledgePromptsRisk?: boolean;
   promptSections?: PiPromptSections;
@@ -155,7 +157,7 @@ const KNOWN = new Set([
   "preserveRecentMessages", "preserveRecentTokens",
   "compress", "throttleRetry", "idleCompact",
   "outputHeadroomMaxPct",
-  "repetitionGuard", "degenerationGuard",
+  "repetitionGuard", "degenerationGuard", "costPrune",
   "prompts", "acknowledgePromptsRisk",
   "promptSections", "nudgeSections", "toolPrompts",
   "rules",

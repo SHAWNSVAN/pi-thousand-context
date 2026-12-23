@@ -130,6 +130,8 @@ export interface AcpRuntime {
    *  holds the full projected CoreMessage[] for the session history. */
   dropProjectionCache(sid: string): void;
   save(state: CompressionState, ctx: ExtensionContext): Promise<void>;
+  prunedToolCallIdsFor(ctx: ExtensionContext): string[];
+  addPrunedToolCallIds(state: CompressionState, ids: readonly string[], ctx: ExtensionContext): Promise<string[]>;
   acquireLock(sid: string): Promise<() => void>;
   /** Per-session overflow self-heal state (learned window + armed emergency).
    *  Keyed by session id so concurrent sessions cannot share an episode. */
@@ -693,6 +695,16 @@ export function createRuntime(adapter: AdapterConfig, options: RuntimeOptions = 
     await store.save(state, sm.getSessionFile() ?? undefined, sm.getSessionId());
   }
 
+  function prunedToolCallIdsFor(ctx: ExtensionContext): string[] {
+    const sm = ctx.sessionManager;
+    return store.getPrunedCallIds(sm.getSessionFile() ?? undefined, sm.getSessionId());
+  }
+
+  async function addPrunedToolCallIds(state: CompressionState, ids: readonly string[], ctx: ExtensionContext): Promise<string[]> {
+    const sm = ctx.sessionManager;
+    return store.addPrunedCallIds(state, ids, sm.getSessionFile() ?? undefined, sm.getSessionId());
+  }
+
   let refused = false;
   let refusalMessage: string | null = null;
-  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };}
+  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, prunedToolCallIdsFor, addPrunedToolCallIds, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };}

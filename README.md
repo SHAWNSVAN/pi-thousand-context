@@ -103,6 +103,16 @@ Additional settings:
 - `idleCompact` is off by default. Set `true` or
   `{ "enabled": true, "idleMinutes": 29 }` to show one compression nudge after
   the prefix has been idle; `idleMinutes` defaults to 29.
+- `costPrune` is on by default. Once old tool outputs have cost enough in
+  cumulative cache re-reads (2/3 of the suffix rewrite cost), or the last
+  completed assistant message is over an hour old, they are replaced in the
+  outbound view with `[Output pruned to save context.]`. The latest 10
+  assistant steps, error results, protected tools (`edit`/`write`/`patch`,
+  `subagent`/`task`/`skill`, todo/question, `compress`/`squash`/`decompress`,
+  goal tools), and outputs hidden by active blocks are never pruned. Marked
+  call ids persist monotonically in the session sidecar
+  (`prunedToolCallIds`); persisted session entries are never modified. Set
+  `costPrune: false` to disable.
 - `enabled: false` disables the extension. This is read at extension load;
   restart Pi after changing it.
 
@@ -148,6 +158,10 @@ Changes in this fork:
 - **Post-fold re-anchor**: the newest active block's summary gets a render-time
   reminder to re-read the current Unit/task file and check `git status`;
   configured by `compress.reanchor` and never written back to stored summaries.
+- **Cost-based tool-output pruning**: old unprotected tool outputs are replaced
+  in the outbound view only by a short stub when cache re-read cost crosses the
+  rewrite threshold or the cache is cold; pruned call ids persist monotonically
+  in the session sidecar.
 
 All other ACP and lean-surface behavior is inherited from upstream, including
 hand-picked upstream fixes. See [CHANGELOG.md](CHANGELOG.md) for fork-specific

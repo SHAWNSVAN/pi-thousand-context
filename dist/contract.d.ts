@@ -46,6 +46,9 @@ export interface BcpSidecarV1 {
     schemaVersion: number;
     producer: string;
     blocks: BcpBlockV1[];
+    /** Monotonic set of tool-call ids whose old outputs are replaced by a stub
+     *  in the outbound view only. Additive optional field (v1-compatible). */
+    prunedToolCallIds?: string[];
     [extra: string]: unknown;
 }
 export declare function sidecarProducer(): string;

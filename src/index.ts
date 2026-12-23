@@ -26,6 +26,7 @@ import type { NudgeSectionsConfig } from "./surface.js";
 import { extractText, protectLatestUserMessage, rememberEmergencyTruncation, ACP_NUDGE_CUSTOM_TYPE, type AcpNudgeRecord } from "./messages.js";
 import { liveOnlyTailCached } from "./live-only-tail.js";
 import { prepareHistoryForSend, finalizeOutboundMessages } from "./outbound.js";
+import { applyCostPrune, resolveCacheReadRatio, resolveCostPrune } from "./cost-prune.js";
 import { buildAcpSystemPrompt } from "./system-prompt.js";
 import { applyStripImages } from "./strip-images.js";
 import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, laterAnchorStart, type FoldAnchorMode } from "./fold-anchor.js";
@@ -581,6 +582,28 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       if (ctx.hasUI && runtime.noteDegenerationNotice(sid, `${top.count}:${top.char.codePointAt(0)}`)) {
         ctx.ui.notify(`[ACP] previous turn ended in degenerate generation (${top.count}× repeat) — the repeated segment was truncated above and a recovery notice injected.`);
       }
+    }
+    const costPrune = resolveCostPrune(runtime.adapter.costPrune);
+    if (costPrune.enabled) {
+      const prune = applyCostPrune({
+        messages: rebuilt,
+        prunedIds: runtime.prunedToolCallIdsFor(ctx),
+        readRatio: resolveCacheReadRatio(ctx.model),
+        nowMs: Date.now(),
+      });
+      if (prune.newlyPruned.length > 0) {
+        const persisted = await runtime.addPrunedToolCallIds(turn.state, prune.newlyPruned, ctx);
+        logInfo("cost-prune", {
+          sid,
+          event: "pruned",
+          count: prune.newlyPruned.length,
+          total: persisted.length,
+          idle: prune.idle,
+          rent: Math.round(prune.rent),
+          rewrite: Math.round(prune.rewrite),
+        });
+      }
+      if (prune.changed) rebuilt = prune.messages;
     }
     // Phase 2: transient notices/nudges. Keep outcome/cadence/UI effects here,
     // after round-closure detection and before host restoration/sanitization.

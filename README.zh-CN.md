@@ -88,6 +88,13 @@ Pi 内置自动压缩启用时，压力、紧急和截断阈值还会额外限�
 - `idleCompact` 默认关闭。设为 `true` 或
   `{ "enabled": true, "idleMinutes": 29 }`，会在前缀空闲后显示一次压缩 nudge；
   `idleMinutes` 默认为 29。
+- `costPrune` 默认开启。旧工具输出的累计缓存重读费达到后缀重写费的 2/3，或距最后一条
+  完成的 assistant 消息超过 1 小时（缓存已过期）时，在 outbound 视图里替换为
+  `[Output pruned to save context.]`。最新 10 个 assistant 步骤、错误结果、受保护工具
+  （`edit`/`write`/`patch`、`subagent`/`task`/`skill`、todo/question、
+  `compress`/`squash`/`decompress`、goal 类）以及被活跃压缩 block 隐藏的输出不会被剪。
+  已剪调用的 id 单调持久化在 session sidecar 的 `prunedToolCallIds` 中；绝不修改持久
+  session entries。设为 `costPrune: false` 可关闭。
 - `enabled: false` 关闭扩展。该开关在扩展加载时读取；修改后需重启 Pi。
 
 例如，强制使用 `1m` 档位并开启空闲压缩：
@@ -129,6 +136,8 @@ v0.1.83 的精简 fork。与上游无隶属关系，不承诺支持。
   空闲压缩保留。
 - **折叠后重锚**：在最新活跃 block 的摘要渲染时追加提醒，要求重读当前 Unit/任务文件
   并检查 `git status`；由 `compress.reanchor` 配置，不写回存量摘要。
+- **按钱修剪工具输出**：当缓存重读费越过重写阈值或缓存已冷时，旧的非受保护工具输出只在
+  outbound 视图里替换为简短占位；已剪调用 id 单调持久化在 session sidecar。
 
 其余 ACP 与精简工具面行为均继承自上游，包括手工挑选的上游修复。本 fork 的变更记录
 见 [CHANGELOG.md](CHANGELOG.md)。

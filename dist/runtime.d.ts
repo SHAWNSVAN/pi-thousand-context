@@ -127,6 +127,8 @@ export interface AcpRuntime {
      *  holds the full projected CoreMessage[] for the session history. */
     dropProjectionCache(sid: string): void;
     save(state: CompressionState, ctx: ExtensionContext): Promise<void>;
+    prunedToolCallIdsFor(ctx: ExtensionContext): string[];
+    addPrunedToolCallIds(state: CompressionState, ids: readonly string[], ctx: ExtensionContext): Promise<string[]>;
     acquireLock(sid: string): Promise<() => void>;
     /** Per-session overflow self-heal state (learned window + armed emergency).
      *  Keyed by session id so concurrent sessions cannot share an episode. */

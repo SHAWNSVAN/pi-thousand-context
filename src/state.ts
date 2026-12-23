@@ -45,6 +45,7 @@ function cacheKey(sessionFile: string | undefined, sessionId: string): string {
 
 export class SessionStateStore {
   private cache = new Map<string, StateCacheSlot>();
+  private prunedCallIds = new Map<string, string[]>();
   private writes = new Map<string, Promise<void>>();
   private lastWritten = new Map<string, string>();
   private tmpSeq = 0;
@@ -56,10 +57,11 @@ export class SessionStateStore {
     if (cached) return cached.state;
     let state = createInitialState();
     let activePack: string | undefined;
+    let pruned: string[] = [];
     if (file) {
       try {
         const raw = await fs.readFile(file, "utf8");
-        const parsed = JSON.parse(raw) as CompressionState & { activePack?: unknown; schemaVersion?: unknown; producer?: unknown };
+        const parsed = JSON.parse(raw) as CompressionState & { activePack?: unknown; schemaVersion?: unknown; producer?: unknown; prunedToolCallIds?: unknown };
         // #368: an unknown NEWER schema means a future writer touched the
         // file. Best-effort read (same producer family), one warning — but we
         // never rewrite structures we do not understand beyond the v1 fields.
@@ -70,6 +72,7 @@ export class SessionStateStore {
           state = mergeInitialState(parsed);
           if (typeof parsed.activePack === "string" && parsed.activePack) activePack = parsed.activePack;
         }
+        pruned = readPrunedCallIds(parsed?.prunedToolCallIds);
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (code !== "ENOENT") {
@@ -86,7 +89,33 @@ export class SessionStateStore {
       }
     }
     this.cache.set(key, { state, activePack });
+    this.prunedCallIds.set(key, pruned);
     return state;
+  }
+
+  getPrunedCallIds(sessionFile: string | undefined, sessionId: string): string[] {
+    return [...(this.prunedCallIds.get(cacheKey(sessionFile, sessionId)) ?? [])];
+  }
+
+  async addPrunedCallIds(
+    state: CompressionState,
+    ids: readonly string[],
+    sessionFile: string | undefined,
+    sessionId: string,
+  ): Promise<string[]> {
+    const key = cacheKey(sessionFile, sessionId);
+    const existing = this.prunedCallIds.get(key) ?? [];
+    const seen = new Set(existing);
+    const merged = existing.slice();
+    for (const id of ids) {
+      if (typeof id !== "string" || id.length === 0 || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(id);
+    }
+    if (merged.length === existing.length) return [...existing];
+    this.prunedCallIds.set(key, merged);
+    await this.save(state, sessionFile, sessionId);
+    return [...merged];
   }
 
   /** Stamp the effective prompt pack for the live session (audit trail:
@@ -120,6 +149,8 @@ export class SessionStateStore {
       producer: sidecarProducer(),
     };
     if (activePack) payload.activePack = activePack;
+    const pruned = this.prunedCallIds.get(key);
+    if (pruned && pruned.length > 0) payload.prunedToolCallIds = pruned;
     // Snapshot and enqueue before any await, so the file reflects call order
     // rather than the order in which earlier awaits happened to resolve.
     const body = JSON.stringify(payload);
@@ -152,6 +183,7 @@ export class SessionStateStore {
 
   invalidate(): void {
     this.cache.clear();
+    this.prunedCallIds.clear();
     this.lastWritten.clear();
   }
 
@@ -192,6 +224,18 @@ function readTruncationLatch(value: unknown): NonNullable<CompressionState["emer
       (typeof entry.fingerprint === "string" && /^[a-f0-9]{64}$/.test(entry.fingerprint))) &&
     typeof entry.text === "string" && entry.text.includes("[truncated for context space]"),
   ).slice(-64);
+}
+
+function readPrunedCallIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of value) {
+    if (typeof id !== "string" || id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
 }
 
 function mergeInitialState(parsed: CompressionState): CompressionState {

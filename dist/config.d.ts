@@ -3,6 +3,7 @@ import type { CompressReasoningConfig } from "./reasoning-drop.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
 import type { ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
+import type { CostPruneConfig } from "./cost-prune.js";
 import type { PiPromptSections } from "./system-prompt.js";
 import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 /** Compression tuning fields, shared by all three levels (global, provider,
@@ -214,6 +215,10 @@ export interface AdapterConfig {
      *  boolean shorthand (`false` disables) or an object. Default: enabled,
      *  minRun=200. */
     degenerationGuard?: boolean | DegenerationGuardConfig;
+    /** Cost-based pruning of old tool outputs in the outbound view (see
+     *  src/cost-prune.ts). Accepts a boolean shorthand (`false` disables) or
+     *  `{ enabled?: boolean }`. Default: enabled. */
+    costPrune?: boolean | CostPruneConfig;
     /** Persistent-rules feature gate (#526): opt-in `rules: true` in acp.json.
      *  Gates the human `/acp-rule` command (list + record + remove + clear — kernel
      *  `listRules`/`addRule`/`removeRule`/`clearRules` against the session `.acp.json` sidecar state) and
