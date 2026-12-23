@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 //
-// Cross-platform E2E regression runner for billion-context-pi.
-// Node port of scripts/e2e/run-e2e.sh (runs on Linux, macOS, and Windows).
+// Cross-platform E2E regression runner for billion-context-pi (Linux, macOS, and Windows).
 //
 // For each scenario in scenarios/*.json:
 //   1. Writes an isolated Pi HOME (models.json = fake provider, acp.json = scenario config)

@@ -152,9 +152,10 @@ Changes in this fork:
 - **Soft-nudge usage floor**: `compress.minNudgeUsagePct` suppresses growth-band
   nudges below the chosen share of the window while leaving pressure and
   emergency nudges unchanged.
-- **Main-model summaries only**: removed the dedicated cheap summary model,
-  `compressionModelId`, `/acp compact`, and the Summary model panel item. Old
-  `compressionModelId` keys are ignored as unknown. Idle compact remains.
+- **Main-model summaries only**: summaries are written by the main model; there
+  is no dedicated summary model, `compressionModelId`, `/acp compact`, or Summary
+  model panel item. Unknown config keys such as `compressionModelId` are ignored.
+  Idle compact remains.
 - **Post-fold re-anchor**: the newest active block's summary gets a render-time
   reminder to re-read the current Unit/task file and check `git status`;
   configured by `compress.reanchor` and never written back to stored summaries.

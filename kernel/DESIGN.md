@@ -182,7 +182,7 @@ interface CompressionCore {
     config: Config,
   ): StatusReport;
 
-  // No gc(): age-based deactivation was removed (it caused memory-loss upstream).
+  // No gc(): never deactivate blocks by age (age-based deactivation causes memory loss).
   // Block promotion (young→old) still happens via advanceSurvival in sync-blocks,
   // and old-gen blocks are batch-merged by the merge-blocks node — not dropped.
 }

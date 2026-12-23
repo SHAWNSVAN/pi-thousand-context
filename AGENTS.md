@@ -3,8 +3,8 @@
 Personal fork of `kunkun9527/billion-context-pi-lean` (itself a lean fork of
 `ranxianglei/billion-context-pi` v0.1.83), retuned for 1M-token windows.
 See [README.md](README.md) for what differs from upstream; full docs live
-upstream. The dedicated summary model was removed in this fork; the main
-model writes summaries.
+upstream. This fork has no dedicated summary model; the main model writes
+summaries.
 
 ## Layout
 

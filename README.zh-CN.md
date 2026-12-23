@@ -131,8 +131,8 @@ v0.1.83 的精简 fork。与上游无隶属关系，不承诺支持。
   `.pi/...` 文件。
 - **软 nudge usage 地板**：`compress.minNudgeUsagePct` 在用量低于窗口占比时不注入
   增长层 nudge，压力层和紧急层不受影响。
-- **只由主模型写摘要**：删除独立低成本摘要模型、`compressionModelId`、
-  `/acp compact` 和面板中的摘要模型项。旧 `compressionModelId` 键会按未知键忽略。
+- **只由主模型写摘要**：摘要由主模型生成；没有独立摘要模型、`compressionModelId`、
+  `/acp compact` 或面板中的摘要模型项。未知配置键（如 `compressionModelId`）按忽略处理。
   空闲压缩保留。
 - **折叠后重锚**：在最新活跃 block 的摘要渲染时追加提醒，要求重读当前 Unit/任务文件
   并检查 `git status`；由 `compress.reanchor` 配置，不写回存量摘要。
