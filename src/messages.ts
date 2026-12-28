@@ -234,11 +234,22 @@ export class EntryProjectionCache {
   }
 }
 
+// Orca receipt notices are emitted by the host in this exact shape (singular vs
+// plural count, fixed check command). Anything else stays human provenance.
+const ORCA_RECEIPT_NOTICE =
+  /^You have (?:1 orchestration message|[2-9]\d* orchestration messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
+
+function isOrcaReceiptNotice(text: string): boolean {
+  const match = ORCA_RECEIPT_NOTICE.exec(text);
+  return match !== null && match[0] === text;
+}
+
 function projectMessage(message: AgentMessage, id: string): CoreMessage[] {
   const msg = message as AnyMessage;
   const role = msg.role;
   if (role === "user") {
-    return [{ id, role: "user", contentType: "text", text: extractText(msg.content), provenance: "user" }];
+    const text = extractText(msg.content);
+    return [{ id, role: "user", contentType: "text", text, provenance: isOrcaReceiptNotice(text) ? "host" : "user" }];
   }
   if (role === "toolResult") {
     return [{

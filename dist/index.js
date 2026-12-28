@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-3BQVNQSV.js";
+} from "./chunk-3HLFZAFE.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -13791,11 +13791,17 @@ var EntryProjectionCache = class {
     this.cores = [];
   }
 };
+var ORCA_RECEIPT_NOTICE = /^You have (?:1 orchestration message|[2-9]\d* orchestration messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
+function isOrcaReceiptNotice(text) {
+  const match = ORCA_RECEIPT_NOTICE.exec(text);
+  return match !== null && match[0] === text;
+}
 function projectMessage(message, id) {
   const msg = message;
   const role = msg.role;
   if (role === "user") {
-    return [{ id, role: "user", contentType: "text", text: extractText(msg.content), provenance: "user" }];
+    const text = extractText(msg.content);
+    return [{ id, role: "user", contentType: "text", text, provenance: isOrcaReceiptNotice(text) ? "host" : "user" }];
   }
   if (role === "toolResult") {
     return [{
@@ -21504,7 +21510,7 @@ function resolveActivePack(adapter, cwd, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.1.3";
+    return "0.1.5";
   } catch {
     return "dev";
   }
@@ -22408,7 +22414,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.3" ? `billion-context-pi@${"0.1.3"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.5" ? `billion-context-pi@${"0.1.5"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -23852,7 +23858,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.3" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.5" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(ctx.cwd, true);
     } catch (e) {
