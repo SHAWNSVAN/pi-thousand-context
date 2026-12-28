@@ -13791,10 +13791,10 @@ var EntryProjectionCache = class {
     this.cores = [];
   }
 };
-var ORCA_RECEIPT_NOTICE = /^You have (?:1 orchestration message|[2-9]\d* orchestration messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
+var ORCA_RECEIPT_NOTICE = /^You have ([1-9]\d*) orchestration (message|messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
 function isOrcaReceiptNotice(text) {
   const match = ORCA_RECEIPT_NOTICE.exec(text);
-  return match !== null && match[0] === text;
+  return match !== null && match[0] === text && match[1] === "1" === (match[2] === "message");
 }
 function projectMessage(message, id) {
   const msg = message;

@@ -65,6 +65,13 @@ test("complete Orca receipt notices project as host provenance", () => {
   assert.equal(cores[2]!.text, MULTI_NOTICE);
 });
 
+test("Orca receipt notices accept every positive plural count", () => {
+  const counts = [2, 5, 10, 19, 20, 100];
+  const notices = counts.map((n) => `You have ${n} orchestration messages. Run \`orca orchestration check --run run_fixed000001 --terminal term_fixed-0001\`.`);
+  const cores = entriesToCoreMessages(notices.map((text, i) => msgEntry(`n${i}`, userMsg(text))));
+  assert.deepEqual(cores.map((c) => c.provenance), counts.map(() => "host"));
+});
+
 test("lookalike and incomplete Orca text stays user provenance", () => {
   const negatives = [
     "ordinary user text",
@@ -75,7 +82,10 @@ test("lookalike and incomplete Orca text stays user provenance", () => {
     "You have 1 orchestration message.",
     "You have 1 orchestration message. Run `orca orchestration check --run run_fixed000001`.",
     "You have 2 orchestration message. Run `orca orchestration check --run run_fixed000001 --terminal term_fixed-0001`.",
+    "You have 10 orchestration message. Run `orca orchestration check --run run_fixed000001 --terminal term_fixed-0001`.",
     "You have 1 orchestration messages. Run `orca orchestration check --run run_fixed000001 --terminal term_fixed-0001`.",
+    "You have 01 orchestration message. Run `orca orchestration check --run run_fixed000001 --terminal term_fixed-0001`.",
+    "You have 02 orchestration messages. Run `orca orchestration check --run run_fixed000001 --terminal term_fixed-0001`.",
     " " + SINGLE_NOTICE,
   ];
   const entries = negatives.map((text, i) => msgEntry(`u${i}`, userMsg(text)));
