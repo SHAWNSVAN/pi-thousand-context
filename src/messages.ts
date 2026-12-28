@@ -44,6 +44,76 @@ export interface AcpNudgeRecord {
   text: string;
 }
 
+/** Pi-affix provenance custom entry (written via pi.appendEntry during the
+ *  user message_end, immediately before Pi persists that message). The evidence
+ *  sits as the message entry's persisted parent and names only the fragments
+ *  Affix actually inserted (including the separating newlines). */
+export const AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
+const AFFIX_PROVENANCE_VERSION = 1;
+export const AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
+export const AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+
+export interface AffixProvenance {
+  prepend?: string;
+  append?: string;
+}
+
+function parseAffixProvenanceEntry(entry: SessionEntry): AffixProvenance | undefined {
+  const raw = entry as unknown as { type?: unknown; customType?: unknown; data?: unknown };
+  if (raw.type !== "custom" || raw.customType !== AFFIX_PROVENANCE_CUSTOM_TYPE) return undefined;
+  const data = raw.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const rec = data as Record<string, unknown>;
+  if (rec.version !== AFFIX_PROVENANCE_VERSION) return undefined;
+  const prepend = rec.prepend;
+  const append = rec.append;
+  if (prepend !== undefined && (typeof prepend !== "string" || prepend.length === 0)) return undefined;
+  if (append !== undefined && (typeof append !== "string" || append.length === 0)) return undefined;
+  if (prepend === undefined && append === undefined) return undefined;
+  return {
+    ...(prepend !== undefined ? { prepend: prepend as string } : {}),
+    ...(append !== undefined ? { append: append as string } : {}),
+  };
+}
+
+function affixEvidenceForEntry(
+  entry: SessionEntry,
+  byId: Map<string, SessionEntry>,
+): AffixProvenance | undefined {
+  let cursor = (entry as unknown as { parentId?: string | null }).parentId ?? null;
+  let steps = 0;
+  while (cursor && steps++ < 64) {
+    const parent = byId.get(cursor);
+    if (!parent) return undefined;
+    const raw = parent as unknown as { type?: string; parentId?: string | null };
+    if (raw.type !== "custom") return undefined;
+    const evidence = parseAffixProvenanceEntry(parent);
+    if (evidence) return evidence;
+    cursor = raw.parentId ?? null;
+  }
+  return undefined;
+}
+
+function splitAffixMessage(
+  text: string,
+  evidence: AffixProvenance,
+): { prepend?: string; body: string; append?: string } | undefined {
+  const { prepend, append } = evidence;
+  if (!prepend && !append) return undefined;
+  if (prepend !== undefined && !text.startsWith(prepend)) return undefined;
+  if (append !== undefined && !text.endsWith(append)) return undefined;
+  const preLen = prepend?.length ?? 0;
+  const sufLen = append?.length ?? 0;
+  if (text.length <= preLen + sufLen) return undefined;
+  const body = text.slice(preLen, text.length - sufLen);
+  if (body.length === 0) return undefined;
+  return {
+    ...(prepend !== undefined ? { prepend } : {}),
+    body,
+    ...(append !== undefined ? { append } : {}),
+  };
+}
+
 /** Custom-message types excluded from LLM-context projection (#255, #380):
  *  UI-only panels/docs that persist in the session but must not reach the model. */
 const CONTEXT_EXCLUDED_CUSTOM_TYPES = new Set<string>([ACP_STATUS_CUSTOM_TYPE, ACP_EXPORT_CUSTOM_TYPE, ACP_RULE_CUSTOM_TYPE]);
@@ -63,6 +133,8 @@ export function isCustomMessageEntry(entry: TurnBoundaryEntry): entry is TurnBou
 
 export function entriesToCoreMessages(entries: SessionEntry[]): CoreMessage[] {
   const out: CoreMessage[] = [];
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
   for (const entry of entries) {
     if (entry.type !== "message") {
       // custom_message participates in LLM context per Pi native semantics
@@ -75,10 +147,16 @@ export function entriesToCoreMessages(entries: SessionEntry[]): CoreMessage[] {
       }
       continue;
     }
-    const cores = projectMessage(entry.message, entry.id);
+    const cores = projectEntry(entry, byId);
     out.push(...cores);
   }
   return withFacadeResultNames(out);
+}
+
+function projectEntry(entry: SessionMessageEntry, byId: Map<string, SessionEntry>): CoreMessage[] {
+  const message = entry.message as AnyMessage;
+  const evidence = message.role === "user" ? affixEvidenceForEntry(entry, byId) : undefined;
+  return projectMessage(entry.message, entry.id, evidence);
 }
 
 /** Lean facade tool wrapping decompress/search_context/acp_status/acp_cache. */
@@ -189,6 +267,7 @@ export class EntryProjectionCache {
   private firstId: string | null = null;
   private lastId: string | null = null;
   private cores: CoreMessage[] = [];
+  private byId = new Map<string, SessionEntry>();
 
   /** Project `entries`, reusing the previous turn's work when the array is a
    *  structural extension of the last one seen. Returns a defensive copy: the
@@ -207,8 +286,9 @@ export class EntryProjectionCache {
     ) {
       for (let i = this.count; i < entries.length; i++) {
         const entry = entries[i]!;
+        this.byId.set(entry.id, entry);
         if (entry.type === "message") {
-          this.cores.push(...projectMessage(entry.message, entry.id));
+          this.cores.push(...projectEntry(entry, this.byId));
         } else if (isCustomMessageEntry(entry)) {
           const text = extractText(entry.content);
           if (text.length > 0) this.cores.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
@@ -222,6 +302,7 @@ export class EntryProjectionCache {
     this.count = entries.length;
     this.firstId = entries[0]?.id ?? null;
     this.lastId = entries[entries.length - 1]?.id ?? null;
+    this.byId = new Map(entries.map((entry) => [entry.id, entry]));
     return this.cores.slice();
   }
 
@@ -231,6 +312,7 @@ export class EntryProjectionCache {
     this.firstId = null;
     this.lastId = null;
     this.cores = [];
+    this.byId = new Map();
   }
 }
 
@@ -244,12 +326,27 @@ function isOrcaReceiptNotice(text: string): boolean {
   return match !== null && match[0] === text && (match[1] === "1") === (match[2] === "message");
 }
 
-function projectMessage(message: AgentMessage, id: string): CoreMessage[] {
+function projectMessage(message: AgentMessage, id: string, affix?: AffixProvenance): CoreMessage[] {
   const msg = message as AnyMessage;
   const role = msg.role;
   if (role === "user") {
     const text = extractText(msg.content);
-    return [{ id, role: "user", contentType: "text", text, provenance: isOrcaReceiptNotice(text) ? "host" : "user" }];
+    if (isOrcaReceiptNotice(text)) return [{ id, role: "user", contentType: "text", text, provenance: "host" }];
+    if (affix) {
+      const split = splitAffixMessage(text, affix);
+      if (split) {
+        const out: CoreMessage[] = [];
+        if (split.prepend) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_PRE_SUFFIX}`, role: "user", contentType: "text", text: split.prepend, provenance: "host" });
+        }
+        out.push({ id, role: "user", contentType: "text", text: split.body, provenance: isOrcaReceiptNotice(split.body) ? "host" : "user" });
+        if (split.append) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_SUF_SUFFIX}`, role: "user", contentType: "text", text: split.append, provenance: "host" });
+        }
+        return out;
+      }
+    }
+    return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
   }
   if (role === "toolResult") {
     return [{
@@ -373,6 +470,67 @@ function safeStringify(value: unknown): string {
   }
 }
 
+type AffixSegmentKind = "pre" | "body" | "suf";
+
+function affixFragmentOf(coreId: string): { baseId: string; kind: "pre" | "suf" } | null {
+  if (coreId.endsWith(AFFIX_FRAGMENT_PRE_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_PRE_SUFFIX.length), kind: "pre" };
+  }
+  if (coreId.endsWith(AFFIX_FRAGMENT_SUF_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_SUF_SUFFIX.length), kind: "suf" };
+  }
+  return null;
+}
+
+function coreBodyAndTag(coreText: string): { tag: string | null; body: string } {
+  const match = coreText.match(REF_TAG);
+  if (!match) return { tag: null, body: coreText };
+  return { tag: match[0], body: coreBodyOf(coreText, match[0]) };
+}
+
+function reconstructAffixMessage(
+  original: AgentMessage,
+  group: Map<AffixSegmentKind, CoreMessage>,
+): AgentMessage {
+  const order: AffixSegmentKind[] = ["pre", "body", "suf"];
+  let text = "";
+  let bodyTag: string | null = null;
+  let firstTag: string | null = null;
+  for (const kind of order) {
+    const core = group.get(kind);
+    if (!core) continue;
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (kind === "body" && parsed.tag) bodyTag = parsed.tag;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const tag = bodyTag ?? firstTag;
+  const stableTag = tag ? rewriteTagTokens(tag, text) : null;
+  const finalText = stableTag ? (text.length > 0 ? `${text}\n\n${stableTag}` : stableTag) : text;
+  const base = original as AnyMessage;
+  if (typeof base.content === "string") {
+    return { ...(original as object), content: finalText } as AgentMessage;
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks: unknown[] = [];
+    for (const block of base.content) {
+      const b = block as { type?: string };
+      if (b?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...(block as object), text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text" as const, text: finalText });
+    return { ...(original as object), content: blocks } as AgentMessage;
+  }
+  return { ...(original as object), content: finalText } as AgentMessage;
+}
+
 export function coreOutToAgentMessages(
   coreOut: CoreMessage[],
   originalById: Map<string, AgentMessage>,
@@ -386,8 +544,45 @@ export function coreOutToAgentMessages(
     }
   }
 
+  const affixGroups = new Map<string, Map<AffixSegmentKind, CoreMessage>>();
   for (const core of coreOut) {
     if (core.id.startsWith("acp_summary_")) continue;
+    const frag = affixFragmentOf(core.id);
+    if (!frag) continue;
+    const original = originalById.get(frag.baseId);
+    if (!original || (original as AnyMessage).role !== "user") continue;
+    const group = affixGroups.get(frag.baseId) ?? new Map<AffixSegmentKind, CoreMessage>();
+    group.set(frag.kind, core);
+    affixGroups.set(frag.baseId, group);
+  }
+  if (affixGroups.size > 0) {
+    for (const core of coreOut) {
+      if (core.id.startsWith("acp_summary_")) continue;
+      const group = affixGroups.get(core.id);
+      if (group) group.set("body", core);
+    }
+  }
+
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+
+    const frag = affixFragmentOf(core.id);
+    if (frag) {
+      if (emittedSplit.has(frag.baseId)) continue;
+      emittedSplit.add(frag.baseId);
+      const original = originalById.get(frag.baseId);
+      const group = affixGroups.get(frag.baseId);
+      if (original && group) out.push(reconstructAffixMessage(original, group));
+      continue;
+    }
+    if (affixGroups.has(core.id)) {
+      if (emittedSplit.has(core.id)) continue;
+      emittedSplit.add(core.id);
+      const original = originalById.get(core.id);
+      const group = affixGroups.get(core.id)!;
+      if (original) out.push(reconstructAffixMessage(original, group));
+      continue;
+    }
 
     const hashIdx = core.id.indexOf("#");
     if (hashIdx < 0) {
@@ -534,9 +729,11 @@ function patchRefTag(original: AgentMessage, core: CoreMessage): AgentMessage {
   const match = core.text ? core.text.match(REF_TAG) : null;
   const tag = match ? match[0] : null;
   if (!tag) {
-    // Untagged (e.g. protected) messages still carry kernel truncation.
-    const truncatedBody = truncatedCoreBody(core, extractText(base.content));
-    return truncatedBody === null ? original : rebuildBodyFromCore(original, truncatedBody);
+    // Untagged (e.g. protected) messages still carry kernel rewrites/truncation.
+    const coreBody = stripRefTag(core.text ?? "");
+    const originalBody = extractText(base.content);
+    if (coreBody === originalBody) return original;
+    return rebuildBodyFromCore(original, coreBody);
   }
   // Honor kernel body mutations (emergency truncation of large tool-results,
   // future rewrites): if core.text's body differs from the original text,
@@ -606,7 +803,13 @@ export function protectLatestUserMessage(
 ): LatestUserGuardResult {
   let latest: CoreMessage | undefined;
   for (let i = inMessages.length - 1; i >= 0; i--) {
-    if (inMessages[i]!.role === "user") { latest = inMessages[i]; break; }
+    const msg = inMessages[i]!;
+    if (msg.role === "user" && msg.provenance !== "host") { latest = msg; break; }
+  }
+  if (!latest) {
+    for (let i = inMessages.length - 1; i >= 0; i--) {
+      if (inMessages[i]!.role === "user") { latest = inMessages[i]; break; }
+    }
   }
   const at = latest ? outMessages.findIndex((m) => m.id === latest!.id) : -1;
   const out = at >= 0 ? outMessages[at]! : undefined;

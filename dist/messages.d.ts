@@ -20,6 +20,17 @@ export declare const ACP_NUDGE_CUSTOM_TYPE = "acp-nudge";
 export interface AcpNudgeRecord {
     text: string;
 }
+/** Pi-affix provenance custom entry (written via pi.appendEntry during the
+ *  user message_end, immediately before Pi persists that message). The evidence
+ *  sits as the message entry's persisted parent and names only the fragments
+ *  Affix actually inserted (including the separating newlines). */
+export declare const AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
+export declare const AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
+export declare const AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+export interface AffixProvenance {
+    prepend?: string;
+    append?: string;
+}
 /** True for host-injected custom_message entries that participate in LLM
  *  context: non-empty custom_message except the UI-only types in
  *  CONTEXT_EXCLUDED_CUSTOM_TYPES (acp-status panels, acp-export docs,
@@ -59,6 +70,7 @@ export declare class EntryProjectionCache {
     private firstId;
     private lastId;
     private cores;
+    private byId;
     /** Project `entries`, reusing the previous turn's work when the array is a
      *  structural extension of the last one seen. Returns a defensive copy: the
      *  internal array is shared across turns, and callers hand it to kernel code

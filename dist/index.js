@@ -13677,6 +13677,57 @@ var ACP_STATUS_CUSTOM_TYPE = "acp-status";
 var ACP_EXPORT_CUSTOM_TYPE = "acp-export";
 var ACP_RULE_CUSTOM_TYPE = "acp-rule";
 var ACP_NUDGE_CUSTOM_TYPE = "acp-nudge";
+var AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
+var AFFIX_PROVENANCE_VERSION = 1;
+var AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
+var AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+function parseAffixProvenanceEntry(entry) {
+  const raw = entry;
+  if (raw.type !== "custom" || raw.customType !== AFFIX_PROVENANCE_CUSTOM_TYPE) return void 0;
+  const data = raw.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return void 0;
+  const rec = data;
+  if (rec.version !== AFFIX_PROVENANCE_VERSION) return void 0;
+  const prepend = rec.prepend;
+  const append = rec.append;
+  if (prepend !== void 0 && (typeof prepend !== "string" || prepend.length === 0)) return void 0;
+  if (append !== void 0 && (typeof append !== "string" || append.length === 0)) return void 0;
+  if (prepend === void 0 && append === void 0) return void 0;
+  return {
+    ...prepend !== void 0 ? { prepend } : {},
+    ...append !== void 0 ? { append } : {}
+  };
+}
+function affixEvidenceForEntry(entry, byId) {
+  let cursor = entry.parentId ?? null;
+  let steps = 0;
+  while (cursor && steps++ < 64) {
+    const parent = byId.get(cursor);
+    if (!parent) return void 0;
+    const raw = parent;
+    if (raw.type !== "custom") return void 0;
+    const evidence = parseAffixProvenanceEntry(parent);
+    if (evidence) return evidence;
+    cursor = raw.parentId ?? null;
+  }
+  return void 0;
+}
+function splitAffixMessage(text, evidence) {
+  const { prepend, append } = evidence;
+  if (!prepend && !append) return void 0;
+  if (prepend !== void 0 && !text.startsWith(prepend)) return void 0;
+  if (append !== void 0 && !text.endsWith(append)) return void 0;
+  const preLen = prepend?.length ?? 0;
+  const sufLen = append?.length ?? 0;
+  if (text.length <= preLen + sufLen) return void 0;
+  const body = text.slice(preLen, text.length - sufLen);
+  if (body.length === 0) return void 0;
+  return {
+    ...prepend !== void 0 ? { prepend } : {},
+    body,
+    ...append !== void 0 ? { append } : {}
+  };
+}
 var CONTEXT_EXCLUDED_CUSTOM_TYPES = /* @__PURE__ */ new Set([ACP_STATUS_CUSTOM_TYPE, ACP_EXPORT_CUSTOM_TYPE, ACP_RULE_CUSTOM_TYPE]);
 function isCustomMessageEntry(entry) {
   if (entry.type !== "custom_message") return false;
@@ -13685,6 +13736,8 @@ function isCustomMessageEntry(entry) {
 }
 function entriesToCoreMessages(entries) {
   const out = [];
+  const byId = /* @__PURE__ */ new Map();
+  for (const entry of entries) byId.set(entry.id, entry);
   for (const entry of entries) {
     if (entry.type !== "message") {
       if (isCustomMessageEntry(entry)) {
@@ -13695,10 +13748,15 @@ function entriesToCoreMessages(entries) {
       }
       continue;
     }
-    const cores = projectMessage(entry.message, entry.id);
+    const cores = projectEntry(entry, byId);
     out.push(...cores);
   }
   return withFacadeResultNames(out);
+}
+function projectEntry(entry, byId) {
+  const message = entry.message;
+  const evidence = message.role === "user" ? affixEvidenceForEntry(entry, byId) : void 0;
+  return projectMessage(entry.message, entry.id, evidence);
 }
 var FACADE_TOOL = "acp_context";
 function policyToolName(name, args) {
@@ -13758,6 +13816,7 @@ var EntryProjectionCache = class {
   firstId = null;
   lastId = null;
   cores = [];
+  byId = /* @__PURE__ */ new Map();
   /** Project `entries`, reusing the previous turn's work when the array is a
    *  structural extension of the last one seen. Returns a defensive copy: the
    *  internal array is shared across turns, and callers hand it to kernel code
@@ -13766,8 +13825,9 @@ var EntryProjectionCache = class {
     if (this.count > 0 && entries.length >= this.count && entries.length - this.count <= MAX_INCREMENTAL_ENTRIES && this.firstId !== null && this.lastId !== null && entries[0]?.id === this.firstId && entries[this.count - 1]?.id === this.lastId && !entries.slice(this.count).some(isContextEdit)) {
       for (let i = this.count; i < entries.length; i++) {
         const entry = entries[i];
+        this.byId.set(entry.id, entry);
         if (entry.type === "message") {
-          this.cores.push(...projectMessage(entry.message, entry.id));
+          this.cores.push(...projectEntry(entry, this.byId));
         } else if (isCustomMessageEntry(entry)) {
           const text = extractText(entry.content);
           if (text.length > 0) this.cores.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
@@ -13781,6 +13841,7 @@ var EntryProjectionCache = class {
     this.count = entries.length;
     this.firstId = entries[0]?.id ?? null;
     this.lastId = entries[entries.length - 1]?.id ?? null;
+    this.byId = new Map(entries.map((entry) => [entry.id, entry]));
     return this.cores.slice();
   }
   /** Drop the cache (state rebuilt, session switched). */
@@ -13789,6 +13850,7 @@ var EntryProjectionCache = class {
     this.firstId = null;
     this.lastId = null;
     this.cores = [];
+    this.byId = /* @__PURE__ */ new Map();
   }
 };
 var ORCA_RECEIPT_NOTICE = /^You have ([1-9]\d*) orchestration (message|messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
@@ -13796,12 +13858,27 @@ function isOrcaReceiptNotice(text) {
   const match = ORCA_RECEIPT_NOTICE.exec(text);
   return match !== null && match[0] === text && match[1] === "1" === (match[2] === "message");
 }
-function projectMessage(message, id) {
+function projectMessage(message, id, affix) {
   const msg = message;
   const role = msg.role;
   if (role === "user") {
     const text = extractText(msg.content);
-    return [{ id, role: "user", contentType: "text", text, provenance: isOrcaReceiptNotice(text) ? "host" : "user" }];
+    if (isOrcaReceiptNotice(text)) return [{ id, role: "user", contentType: "text", text, provenance: "host" }];
+    if (affix) {
+      const split = splitAffixMessage(text, affix);
+      if (split) {
+        const out = [];
+        if (split.prepend) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_PRE_SUFFIX}`, role: "user", contentType: "text", text: split.prepend, provenance: "host" });
+        }
+        out.push({ id, role: "user", contentType: "text", text: split.body, provenance: isOrcaReceiptNotice(split.body) ? "host" : "user" });
+        if (split.append) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_SUF_SUFFIX}`, role: "user", contentType: "text", text: split.append, provenance: "host" });
+        }
+        return out;
+      }
+    }
+    return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
   }
   if (role === "toolResult") {
     return [{
@@ -13907,6 +13984,61 @@ function safeStringify(value) {
     return String(value);
   }
 }
+function affixFragmentOf(coreId) {
+  if (coreId.endsWith(AFFIX_FRAGMENT_PRE_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_PRE_SUFFIX.length), kind: "pre" };
+  }
+  if (coreId.endsWith(AFFIX_FRAGMENT_SUF_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_SUF_SUFFIX.length), kind: "suf" };
+  }
+  return null;
+}
+function coreBodyAndTag(coreText) {
+  const match = coreText.match(REF_TAG);
+  if (!match) return { tag: null, body: coreText };
+  return { tag: match[0], body: coreBodyOf(coreText, match[0]) };
+}
+function reconstructAffixMessage(original, group) {
+  const order = ["pre", "body", "suf"];
+  let text = "";
+  let bodyTag = null;
+  let firstTag = null;
+  for (const kind of order) {
+    const core = group.get(kind);
+    if (!core) continue;
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (kind === "body" && parsed.tag) bodyTag = parsed.tag;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const tag = bodyTag ?? firstTag;
+  const stableTag = tag ? rewriteTagTokens(tag, text) : null;
+  const finalText = stableTag ? text.length > 0 ? `${text}
+
+${stableTag}` : stableTag : text;
+  const base = original;
+  if (typeof base.content === "string") {
+    return { ...original, content: finalText };
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks = [];
+    for (const block of base.content) {
+      const b2 = block;
+      if (b2?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...block, text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text", text: finalText });
+    return { ...original, content: blocks };
+  }
+  return { ...original, content: finalText };
+}
 function coreOutToAgentMessages(coreOut, originalById) {
   const out = [];
   const emittedSplit = /* @__PURE__ */ new Set();
@@ -13916,8 +14048,43 @@ function coreOutToAgentMessages(coreOut, originalById) {
       kernelTextByCallId.set(core.toolCallId, core.text);
     }
   }
+  const affixGroups = /* @__PURE__ */ new Map();
   for (const core of coreOut) {
     if (core.id.startsWith("acp_summary_")) continue;
+    const frag = affixFragmentOf(core.id);
+    if (!frag) continue;
+    const original = originalById.get(frag.baseId);
+    if (!original || original.role !== "user") continue;
+    const group = affixGroups.get(frag.baseId) ?? /* @__PURE__ */ new Map();
+    group.set(frag.kind, core);
+    affixGroups.set(frag.baseId, group);
+  }
+  if (affixGroups.size > 0) {
+    for (const core of coreOut) {
+      if (core.id.startsWith("acp_summary_")) continue;
+      const group = affixGroups.get(core.id);
+      if (group) group.set("body", core);
+    }
+  }
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    const frag = affixFragmentOf(core.id);
+    if (frag) {
+      if (emittedSplit.has(frag.baseId)) continue;
+      emittedSplit.add(frag.baseId);
+      const original2 = originalById.get(frag.baseId);
+      const group = affixGroups.get(frag.baseId);
+      if (original2 && group) out.push(reconstructAffixMessage(original2, group));
+      continue;
+    }
+    if (affixGroups.has(core.id)) {
+      if (emittedSplit.has(core.id)) continue;
+      emittedSplit.add(core.id);
+      const original2 = originalById.get(core.id);
+      const group = affixGroups.get(core.id);
+      if (original2) out.push(reconstructAffixMessage(original2, group));
+      continue;
+    }
     const hashIdx = core.id.indexOf("#");
     if (hashIdx < 0) {
       const original2 = originalById.get(core.id);
@@ -14027,8 +14194,10 @@ function patchRefTag(original, core) {
   const match = core.text ? core.text.match(REF_TAG) : null;
   const tag = match ? match[0] : null;
   if (!tag) {
-    const truncatedBody = truncatedCoreBody(core, extractText(base.content));
-    return truncatedBody === null ? original : rebuildBodyFromCore(original, truncatedBody);
+    const coreBody2 = stripRefTag(core.text ?? "");
+    const originalBody2 = extractText(base.content);
+    if (coreBody2 === originalBody2) return original;
+    return rebuildBodyFromCore(original, coreBody2);
   }
   const coreBody = coreBodyOf(core.text ?? "", tag);
   const originalBody = extractText(base.content);
@@ -14068,9 +14237,18 @@ function truncatedCoreBody(core, originalBody) {
 function protectLatestUserMessage(inMessages, outMessages, config, tokenCount) {
   let latest;
   for (let i = inMessages.length - 1; i >= 0; i--) {
-    if (inMessages[i].role === "user") {
-      latest = inMessages[i];
+    const msg = inMessages[i];
+    if (msg.role === "user" && msg.provenance !== "host") {
+      latest = msg;
       break;
+    }
+  }
+  if (!latest) {
+    for (let i = inMessages.length - 1; i >= 0; i--) {
+      if (inMessages[i].role === "user") {
+        latest = inMessages[i];
+        break;
+      }
     }
   }
   const at = latest ? outMessages.findIndex((m2) => m2.id === latest.id) : -1;
