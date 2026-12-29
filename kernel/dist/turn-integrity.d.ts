@@ -52,6 +52,21 @@ export interface IntegrityPre {
      *  flag each other while different runs do. Every assistant wire item with
      *  an id has a key. */
     turnKeyById: Map<string, number>;
+    /** #9398: raw id -> first index in `messages`. The scoped gate locates
+     *  every folded id by index instead of re-scanning the history; first
+     *  occurrence wins (the kernel contract guarantees ids are unique within a
+     *  session, so duplicates cannot arise). */
+    idIndex: Map<string, number>;
+    /** #9398: grouped message id -> its group index (INV1 candidate lookup). */
+    groupByMessageId: Map<string, number>;
+    /** #9398: toolCallId -> the tool-result id answering it (first result wins,
+     *  mirroring resultIdByCallId). Inverse lookup for INV2 candidates when the
+     *  folded id is the result half of a pair. */
+    resultToCallId: Map<string, string>;
+    /** #9398: toolCallId -> positions in {@link IntegrityPre.callMessages} of
+     *  every call message carrying it, ascending. INV2 iterates its candidates
+     *  in callMessages order without re-scanning the full call list per pass. */
+    callMsgPositionsByCallId: Map<string, number[]>;
 }
 /** One-pass build of {@link IntegrityPre} for a message array. */
 export declare function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre;
@@ -93,4 +108,65 @@ export declare function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre
  * everything not folded reads as visible.
  */
 export declare function computeIntegrityWithdrawals(messages: CoreMessage[], foldedIds: ReadonlySet<string>, pre?: IntegrityPre, invisibleIds?: ReadonlySet<string>): IntegrityWithdrawals;
+/** #9398: visibility-skip pointers for the scoped run-separation walk.
+ *  nextPassable[i] = the smallest index >= i whose message is *passable*
+ *  (carries an id, is not a strippable summary anchor, is not covered by
+ *  invisibleIds); messages.length when none remains. prevPassable[i]
+ *  mirrors it backwards (-1 when none). Built once per (messages,
+ *  invisibleIds) pair: the pointers depend only on the message array and
+ *  the coverage set, never on the fold's own ids, so one build serves
+ *  every candidate unit of a screening pass. */
+export interface IntegrityScope {
+    nextPassable: Int32Array;
+    prevPassable: Int32Array;
+}
+/** #9398: build the scoped walk's visibility pointers for one
+ *  (messages, invisibleIds) pair. O(n), once per screening pass (see
+ *  IntegrityScope).
+ *
+ *  Mutation contract: the pointers snapshot invisibleIds at build time.
+ *  A caller that caches the result (ProjectionShared.integrityScopes keys
+ *  the cache on the Set identity) MUST treat the coverage Set as immutable
+ *  afterwards - mutating it in place would silently stale the cached
+ *  pointers. Every current caller passes a stable set per screening pass:
+ *  the fresh path reuses one preExistingCoverage object for the whole
+ *  pass, the merge paths pass undefined. */
+export declare function buildIntegrityScope(messages: CoreMessage[], invisibleIds?: ReadonlySet<string>): IntegrityScope;
+/**
+ * #9398: the scoped fold-integrity gate. Same judgment, same fixed point and
+ * same outputs as {@link computeIntegrityWithdrawals}, but the per-pass work
+ * is bounded by the unit's own span instead of the whole message history —
+ * the recommendation chain screened every candidate unit with a full
+ * O(n) walk per invariant, so total cost was O(units x n x passes) and #9122
+ * (a third full scan per pass) quadrupled the constant.
+ *
+ * Exactness argument (pinned by the differential fuzz in
+ * tests/issue9398-scoped-integrity-fuzz.test.ts):
+ *
+ * - remaining only ever shrinks from foldedIds, so a turn group, call /
+ *   result pair or run junction whose every touching id is outside
+ *   foldedIds can never fire: INV1 needs a group member in remaining,
+ *   INV2 needs a pair half in remaining, and INV3 only acts on junctions
+ *   whose gap still holds a remaining id (both the separator candidates
+ *   and gapHasFoldOwned require it). Candidate sets derived once from
+ *   foldedIds therefore stay valid for every pass — and a pair whose two
+ *   halves both start folded but diverge later (one withdrawn by INV1/INV3)
+ *   is still covered, because the call half is in foldedIds from the start.
+ *
+ * - The run walk is windowed to [sL, sR]: sL = the last passable message
+ *   before the first folded index, sR = the first passable after the last.
+ *   A junction left of sL would have to span sL — sL is permanently visible
+ *   (passable, and no index <= hmin-1 is ever folded) — and the full walk
+ *   breaks such a junction at sL exactly as this walk starts fresh there.
+ *   Junctions right of sR have gaps beyond hmax, holding no folded id. So
+ *   the window loses no junction the full walk could act on, and inside it
+ *   the walk sees the same visible sequence with the same prev-chain state.
+ *
+ * - Stale folded ids (absent from messages) and summary anchors are inert
+ *   for the full walk; this version keeps them in remaining (so the
+ *   needsFullWithdrawal size check and the caller's recheck loops see
+ *   identical sets) but never locates them by index. An all-stale fold set
+ *   short-circuits to the empty result the full walk also produces.
+ */
+export declare function computeIntegrityWithdrawalsScoped(messages: CoreMessage[], foldedIds: ReadonlySet<string>, pre?: IntegrityPre, invisibleIds?: ReadonlySet<string>, scope?: IntegrityScope): IntegrityWithdrawals;
 //# sourceMappingURL=turn-integrity.d.ts.map

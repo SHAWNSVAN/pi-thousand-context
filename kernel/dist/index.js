@@ -3789,6 +3789,27 @@ function buildIntegrityPre(messages) {
       orphanRunKey = null;
     }
   }
+  const idIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < messages.length; i++) {
+    const id = messages[i].id;
+    if (id && !idIndex.has(id)) idIndex.set(id, i);
+  }
+  const groupByMessageId = /* @__PURE__ */ new Map();
+  groups.forEach((members, groupIndex) => {
+    for (const id of members) groupByMessageId.set(id, groupIndex);
+  });
+  const resultToCallId = /* @__PURE__ */ new Map();
+  for (const [callId, resultId] of resultIdByCallId) {
+    if (!resultToCallId.has(resultId)) resultToCallId.set(resultId, callId);
+  }
+  const callMsgPositionsByCallId = /* @__PURE__ */ new Map();
+  callMessages.forEach((m, pos) => {
+    const callId = typeof m.toolCallId === "string" ? m.toolCallId : void 0;
+    if (callId === void 0) return;
+    const positions = callMsgPositionsByCallId.get(callId);
+    if (positions) positions.push(pos);
+    else callMsgPositionsByCallId.set(callId, [pos]);
+  });
   return {
     reasoningIds,
     callIds,
@@ -3796,7 +3817,11 @@ function buildIntegrityPre(messages) {
     callIdByMessageId,
     resultIdByCallId,
     groups,
-    turnKeyById
+    turnKeyById,
+    idIndex,
+    groupByMessageId,
+    resultToCallId,
+    callMsgPositionsByCallId
   };
 }
 function computeIntegrityWithdrawals(messages, foldedIds, pre, invisibleIds) {
@@ -3926,6 +3951,233 @@ function pickRunSeparator(messages, from, to, remaining, alreadyPicked) {
   let systemPick = null;
   let otherPick = null;
   for (let j = from; j < to; j++) {
+    const cand = messages[j];
+    if (!cand.id || isSummaryMessageId(cand.id)) continue;
+    if (!remaining.has(cand.id) || alreadyPicked.has(cand.id)) continue;
+    if (isAssistantWireItem(cand)) continue;
+    if (cand.role === "user" && cand.contentType === "text") {
+      if (!userPick) userPick = cand.id;
+    } else if (cand.role === "system") {
+      if (!systemPick) systemPick = cand.id;
+    } else if (!otherPick) {
+      otherPick = cand.id;
+    }
+  }
+  return userPick ?? systemPick ?? otherPick;
+}
+function isPassableMessage(msg, invisibleIds) {
+  return !!msg.id && !isSummaryMessageId(msg.id) && (invisibleIds === void 0 || !invisibleIds.has(msg.id));
+}
+function buildIntegrityScope(messages, invisibleIds) {
+  const n = messages.length;
+  const nextPassable = new Int32Array(n + 1);
+  nextPassable[n] = n;
+  for (let i = n - 1; i >= 0; i--) {
+    nextPassable[i] = isPassableMessage(messages[i], invisibleIds) ? i : nextPassable[i + 1];
+  }
+  const prevPassable = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    prevPassable[i] = isPassableMessage(messages[i], invisibleIds) ? i : i > 0 ? prevPassable[i - 1] : -1;
+  }
+  return { nextPassable, prevPassable };
+}
+function computeIntegrityWithdrawalsScoped(messages, foldedIds, pre, invisibleIds, scope) {
+  const built = pre ?? buildIntegrityPre(messages);
+  const holeIdx = [];
+  for (const id of foldedIds) {
+    const idx = built.idIndex.get(id);
+    if (idx !== void 0) holeIdx.push(idx);
+  }
+  if (holeIdx.length === 0) {
+    return {
+      withdrawn: /* @__PURE__ */ new Set(),
+      splitTurnCount: 0,
+      splitPairCount: 0,
+      splitRunCount: 0
+    };
+  }
+  holeIdx.sort((a, b) => a - b);
+  const sc = scope ?? buildIntegrityScope(messages, invisibleIds);
+  const hmin = holeIdx[0];
+  const hmax = holeIdx[holeIdx.length - 1];
+  const windowStart = hmin > 0 ? sc.prevPassable[hmin - 1] : -1;
+  const windowEnd = sc.nextPassable[Math.min(hmax + 1, messages.length)];
+  const candGroupSeen = /* @__PURE__ */ new Set();
+  const candCallIds = /* @__PURE__ */ new Set();
+  for (const id of foldedIds) {
+    const g = built.groupByMessageId.get(id);
+    if (g !== void 0) candGroupSeen.add(g);
+    if (built.callIds.has(id)) {
+      const cid = built.callIdByMessageId.get(id);
+      if (cid !== void 0) candCallIds.add(cid);
+    } else {
+      const cid = built.resultToCallId.get(id);
+      if (cid !== void 0) candCallIds.add(cid);
+    }
+  }
+  const candGroups = Array.from(candGroupSeen).sort((a, b) => a - b);
+  const candPos = [];
+  for (const cid of candCallIds) {
+    const ps = built.callMsgPositionsByCallId.get(cid);
+    if (ps !== void 0) candPos.push(...ps);
+  }
+  candPos.sort((a, b) => a - b);
+  const candCalls = [];
+  let lastPos = -1;
+  for (const pos of candPos) {
+    if (pos !== lastPos) {
+      candCalls.push(built.callMessages[pos]);
+      lastPos = pos;
+    }
+  }
+  const remaining = new Set(foldedIds);
+  const withdrawn = /* @__PURE__ */ new Set();
+  const handledTurns = /* @__PURE__ */ new Set();
+  const handledPairs = /* @__PURE__ */ new Set();
+  let splitRunCount = 0;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const g of candGroups) {
+      if (handledTurns.has(g)) continue;
+      const group = built.groups[g];
+      const foldHasReasoning = group.some(
+        (id) => remaining.has(id) && built.reasoningIds.has(id)
+      );
+      if (!foldHasReasoning) continue;
+      const keptHasCall = group.some(
+        (id) => !remaining.has(id) && built.callIds.has(id) && !invisibleIds?.has(id)
+      );
+      if (!keptHasCall) continue;
+      handledTurns.add(g);
+      for (const id of group) {
+        remaining.delete(id);
+        withdrawn.add(id);
+      }
+      changed = true;
+    }
+    for (const m of candCalls) {
+      const callId = built.callIdByMessageId.get(m.id);
+      if (callId === void 0 || handledPairs.has(callId)) continue;
+      const resultId = built.resultIdByCallId.get(callId);
+      if (resultId === void 0) continue;
+      if (remaining.has(m.id) === remaining.has(resultId)) continue;
+      handledPairs.add(callId);
+      remaining.delete(m.id);
+      remaining.delete(resultId);
+      withdrawn.add(m.id);
+      withdrawn.add(resultId);
+      changed = true;
+    }
+    const sep = scopedRunSeparation(
+      messages,
+      remaining,
+      built,
+      sc,
+      holeIdx,
+      windowStart,
+      windowEnd
+    );
+    if (sep.withdrawn.size > 0) {
+      for (const id of sep.withdrawn) {
+        remaining.delete(id);
+        withdrawn.add(id);
+      }
+      splitRunCount += sep.junctionCount;
+      changed = true;
+    }
+    if (sep.needsFullWithdrawal && remaining.size > 0) {
+      const toWithdraw = Array.from(remaining);
+      for (const id of toWithdraw) {
+        withdrawn.add(id);
+        remaining.delete(id);
+      }
+      changed = true;
+    }
+  }
+  return {
+    withdrawn,
+    splitTurnCount: handledTurns.size,
+    splitPairCount: handledPairs.size,
+    splitRunCount
+  };
+}
+function scopedRunSeparation(messages, remaining, built, sc, holeIdx, windowStart, windowEnd) {
+  const withdrawn = /* @__PURE__ */ new Set();
+  let junctionCount = 0;
+  let needsFullWithdrawal = false;
+  let prev = null;
+  let prevIndex = -1;
+  let prevKey;
+  let i = sc.nextPassable[windowStart >= 0 ? windowStart : 0];
+  while (i < messages.length) {
+    const m = messages[i];
+    if (remaining.has(m.id)) {
+      i = sc.nextPassable[i + 1];
+      continue;
+    }
+    if (isAssistantWireItem(m)) {
+      const key = built.turnKeyById.get(m.id);
+      if (prev && key !== prevKey && (startsWithReasoning(m) || runPhaseOf(m) < runPhaseOf(prev))) {
+        const separator = pickRunSeparatorScoped(
+          messages,
+          prevIndex + 1,
+          i,
+          remaining,
+          withdrawn,
+          holeIdx
+        );
+        if (separator !== null) {
+          withdrawn.add(separator);
+          junctionCount++;
+        } else if (gapHasFoldOwnedScoped(
+          messages,
+          prevIndex + 1,
+          i,
+          remaining,
+          holeIdx
+        )) {
+          needsFullWithdrawal = true;
+        }
+      }
+      prev = m;
+      prevIndex = i;
+      prevKey = key;
+    } else {
+      prev = null;
+    }
+    if (i >= windowEnd) break;
+    i = sc.nextPassable[i + 1];
+  }
+  return { withdrawn, junctionCount, needsFullWithdrawal };
+}
+function lowerBoundIdx(holeIdx, target) {
+  let lo = 0;
+  let hi = holeIdx.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (holeIdx[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function gapHasFoldOwnedScoped(messages, from, to, remaining, holeIdx) {
+  for (let k = lowerBoundIdx(holeIdx, from); k < holeIdx.length; k++) {
+    const j = holeIdx[k];
+    if (j >= to) break;
+    const cand = messages[j];
+    if (!cand.id || isSummaryMessageId(cand.id)) continue;
+    if (remaining.has(cand.id)) return true;
+  }
+  return false;
+}
+function pickRunSeparatorScoped(messages, from, to, remaining, alreadyPicked, holeIdx) {
+  let userPick = null;
+  let systemPick = null;
+  let otherPick = null;
+  for (let k = lowerBoundIdx(holeIdx, from); k < holeIdx.length; k++) {
+    const j = holeIdx[k];
+    if (j >= to) break;
     const cand = messages[j];
     if (!cand.id || isSummaryMessageId(cand.id)) continue;
     if (!remaining.has(cand.id) || alreadyPicked.has(cand.id)) continue;
@@ -4300,10 +4552,10 @@ function projectUnit(input) {
       foldedRef = new Set(effectiveMessageIds);
       for (const id of survivingCoverage) foldedRef.add(id);
     }
-    const initial = computeIntegrityWithdrawals(
+    const initial = integrityWithdrawals(
       input.messages,
       foldedRef,
-      shared?.integrityPre,
+      shared,
       isMerge ? void 0 : input.preExistingCoverage
     );
     splitTurnCount = initial.splitTurnCount;
@@ -4362,10 +4614,11 @@ function projectUnit(input) {
           const recheck = new Set(effectiveMessageIds);
           for (const id of unfolded) recheck.delete(id);
           for (const id of survivingCoverage) recheck.add(id);
-          current = computeIntegrityWithdrawals(
+          current = integrityWithdrawals(
             input.messages,
             recheck,
-            shared?.integrityPre
+            shared,
+            void 0
           ).withdrawn;
         }
         if (stuck || current.size > 0) {
@@ -4441,10 +4694,11 @@ function projectUnit(input) {
               let clean = false;
               let check = new Set(checkBase);
               for (let guard2 = 0; guard2 < 8; guard2++) {
-                const w = computeIntegrityWithdrawals(
+                const w = integrityWithdrawals(
                   input.messages,
                   check,
-                  shared?.integrityPre
+                  shared,
+                  void 0
                 ).withdrawn;
                 if (w.size === 0) {
                   clean = true;
@@ -4599,6 +4853,7 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
     anchorMessage: lastUserAnchor(messages, covered, config),
     recentUserProtectedIds,
     integrityPre: buildIntegrityPre(messages),
+    integrityScopes: /* @__PURE__ */ new Map(),
     blockSpans: buildBlockIndexSpans(state, byId),
     // #8432: one classification per projection pass. Screen, report AND
     // apply all build it here from the same real covered set + production
@@ -4606,6 +4861,29 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
     // filterProtectedToolMessages is a defensive last resort only.
     turnSteers: config.turnAligned === true ? classifyTurnMessages(messages, covered, config, countTokens).steers : void 0
   };
+}
+function integrityWithdrawals(messages, foldedIds, shared, invisibleIds) {
+  if (shared === void 0) {
+    return computeIntegrityWithdrawalsScoped(
+      messages,
+      foldedIds,
+      void 0,
+      invisibleIds,
+      void 0
+    );
+  }
+  let scope = shared.integrityScopes.get(invisibleIds);
+  if (scope === void 0) {
+    scope = buildIntegrityScope(messages, invisibleIds);
+    shared.integrityScopes.set(invisibleIds, scope);
+  }
+  return computeIntegrityWithdrawalsScoped(
+    messages,
+    foldedIds,
+    shared.integrityPre,
+    invisibleIds,
+    scope
+  );
 }
 function buildBlockIndexSpans(state, byId) {
   const spans = [];
