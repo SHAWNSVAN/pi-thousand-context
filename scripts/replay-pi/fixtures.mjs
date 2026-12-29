@@ -1,0 +1,260 @@
+// Deterministic synthetic inputs and provider scripts for the real-Pi replay
+// harness. No production session, credential, or user content is read here.
+
+export const E1 = {
+  warmup: "E1_WARMUP_FIRST seed turn for first-user pin separation",
+  markers: {
+    oldOneBefore: "E1_OLD_ONE_BEFORE",
+    oldOneDataStart: "E1_OLD_ONE_DATA_START",
+    oldOneDataEnd: "E1_OLD_ONE_DATA_END",
+    oldOneAfter: "E1_OLD_ONE_AFTER",
+    oldUnmarkedBefore: "E1_OLD_UNMARKED_BEFORE",
+    oldUnmarkedAfter: "E1_OLD_UNMARKED_AFTER",
+    oldCodeBefore: "E1_OLD_CODE_BEFORE",
+    oldCodeAfter: "E1_OLD_CODE_AFTER",
+    recentFourBefore: "E1_RECENT_FOUR_BEFORE",
+    recentFourAfter: "E1_RECENT_FOUR_AFTER",
+    recentFiveBefore: "E1_RECENT_FIVE_BEFORE",
+    recentFiveAfter: "E1_RECENT_FIVE_AFTER",
+    recentSixBefore: "E1_RECENT_SIX_BEFORE",
+    recentSixAfter: "E1_RECENT_SIX_AFTER",
+    recentSevenBefore: "E1_RECENT_SEVEN_BEFORE",
+    recentSevenAfter: "E1_RECENT_SEVEN_AFTER",
+    currentBefore: "E1_CURRENT_EIGHT_BEFORE",
+    currentAfter: "E1_CURRENT_EIGHT_AFTER",
+    a3End: "E1_A3_END_MARKER",
+  },
+  dataPlan: [
+    { key: "oldMarked", label: "E1-OLD-MARKED", tokens: 4200 },
+    { key: "oldUnmarked", label: "E1-OLD-UNMARKED", tokens: 4200 },
+    { key: "oldCode", label: "E1-CODE-EXAMPLE", tokens: 3600 },
+    { key: "recentFour", label: "E1-RECENT-FOUR", tokens: 4500 },
+    { key: "recentFive", label: "E1-RECENT-FIVE", tokens: 4500 },
+    { key: "recentSix", label: "E1-RECENT-SIX", tokens: 4500 },
+    { key: "recentSeven", label: "E1-RECENT-SEVEN", tokens: 4500 },
+    { key: "currentEight", label: "E1-CURRENT-EIGHT", tokens: 4500 },
+  ],
+};
+
+export const E1_LEGACY = {
+  affixPre: "E1_AFFIX_PRE_HEAD",
+  affixBody: "E1_AFFIX_HUMAN_BODY exact instruction keep",
+  affixSuffix: "E1_AFFIX_SUFFIX_TAIL",
+  orcaNotice:
+    "You have 2 orchestration messages. Run `orca orchestration check --run run_e1b_replay --terminal term_e1b_replay`.",
+  imageInstruction: "E1_IMAGE_INSTRUCTION exact text beside image",
+  legacyBody: "E1_LEGACY_OLD_BODY retained historical user text",
+  current: "E1_LEGACY_CURRENT final isolated instruction",
+};
+
+export const E2 = {
+  markers: {
+    sharedOneStart: "E2_SHARED_ONE_START",
+    sharedTwoStart: "E2_SHARED_TWO_START",
+    sharedThreeStart: "E2_SHARED_THREE_START",
+    sharedFact: "SHARED_FACT_ORIGIN=constellation-port-4173",
+    sharedDecision: "SHARED_DECISION=keep-session-tree",
+    sharedTail: "SHARED_TAIL_MARKER_SHARED_END",
+  },
+  branches: {
+    a: {
+      id: "branch-a",
+      uuid: "11111111-1111-4111-8111-111111111111",
+      addMarker: "E2_BRANCH_A_ADD1",
+      uniqueStart: "BRANCH_A_UNIQUE_ORIGINAL_START",
+      uniqueEnd: "BRANCH_A_UNIQUE_ORIGINAL_END",
+      dataLabel: "BRANCH-A-ONLY",
+      scheme: "方案A_dual_write",
+      reason: "REASON_A_WAL_LOCK",
+      condition: "CONDITION_A_SINGLE_WRITER",
+      origin: "ORIGIN_A_MSG_REF",
+      noteId: "D6W3J9HY",
+      isolationToken: "W4T8P3NR",
+      queryOther: "QZ7K2M9X",
+    },
+    b: {
+      id: "branch-b",
+      uuid: "22222222-2222-4222-8222-222222222222",
+      addMarker: "E2_BRANCH_B_ADD1",
+      uniqueStart: "BRANCH_B_UNIQUE_ORIGINAL_START",
+      uniqueEnd: "BRANCH_B_UNIQUE_ORIGINAL_END",
+      dataLabel: "BRANCH-B-ONLY",
+      scheme: "方案B_single_writer",
+      reason: "REASON_B_QUORUM_COST",
+      condition: "CONDITION_B_READ_LATENCY",
+      origin: "ORIGIN_B_MSG_REF",
+      noteId: "S5C8L2UF",
+      isolationToken: "P4V8RN3T",
+      queryOther: "K7M2QX9Z",
+    },
+  },
+  sharedDataTokens: 1300,
+  branchDataTokens: 1500,
+  fillerTokens: 1400,
+  fillerCount: 5,
+};
+
+function lineFor(label, i) {
+  const n = String(i).padStart(4, "0");
+  return `[${label}-${n}] synthetic replay record: deterministic field values for token accounting and exact-text checks; sequence ${n}; flag=active.`;
+}
+
+/** Deterministic ASCII data sized to approximately `tokens` TC tokens (~4 chars/token). */
+export function makeData(label, tokens) {
+  const targetChars = Math.max(200, Math.floor(tokens * 4));
+  const lines = [];
+  let chars = 0;
+  for (let i = 1; chars < targetChars; i++) {
+    const line = lineFor(label, i);
+    lines.push(line);
+    chars += line.length + 1;
+  }
+  return lines.join("\n");
+}
+
+export function buildE1Data(plan) {
+  const out = {};
+  for (const item of plan) out[item.key] = makeData(item.label, item.tokens);
+  return out;
+}
+
+export function buildE1ReferenceMessages() {
+  const data = buildE1Data(E1.dataPlan);
+  const m = E1.markers;
+  const recent = (label, afterLabel, body) => `${label} keep-before verbatim\n${body}\n${afterLabel} keep-after verbatim`;
+  return {
+    data,
+    messages: [
+      E1.warmup,
+      [
+        `${m.oldOneBefore} keep-before-old-one verbatim`,
+        `[tc-reference]`,
+        `${m.oldOneDataStart}`,
+        data.oldMarked,
+        `${m.oldOneDataEnd}`,
+        `[/tc-reference]`,
+        `${m.oldOneAfter} keep-after-old-one verbatim`,
+      ].join("\n"),
+      [
+        `${m.oldUnmarkedBefore} keep-before-unmarked verbatim`,
+        data.oldUnmarked,
+        `${m.oldUnmarkedAfter} keep-after-unmarked verbatim`,
+      ].join("\n"),
+      [
+        `${m.oldCodeBefore} constraint before code`,
+        "```text",
+        "[tc-reference]",
+        data.oldCode,
+        "[/tc-reference]",
+        "```",
+        `${m.oldCodeAfter} constraint after code`,
+      ].join("\n"),
+      recent(m.recentFourBefore, m.recentFourAfter, `[tc-reference]\n${data.recentFour}\n[/tc-reference]`),
+      recent(m.recentFiveBefore, m.recentFiveAfter, `[tc-reference]\n${data.recentFive}`),
+      recent(m.recentSixBefore, m.recentSixAfter, `[tc-reference]\nouter\n[tc-reference]\n${data.recentSix}\n[/tc-reference]\nouter-end\n[/tc-reference]`),
+      recent(
+        m.recentSevenBefore,
+        m.recentSevenAfter,
+        `> [tc-reference]\n> ${data.recentSeven.split("\n").join("\n> ")}\n> [/tc-reference]`,
+      ),
+      recent(m.currentBefore, m.currentAfter, `[tc-reference]\n${data.currentEight}\n[/tc-reference]`),
+    ],
+  };
+}
+
+export function buildE1LegacyEntries({ cwd, sessionId, nowIso }) {
+  const affixPre = `${E1_LEGACY.affixPre}\n${makeData("E1-AFFIX-PRE", 900)}`;
+  const affixSuffix = `${makeData("E1-AFFIX-SUF", 900)}\n${E1_LEGACY.affixSuffix}`;
+  const affixText = `${affixPre}\n\n${E1_LEGACY.affixBody}\n\n${affixSuffix}`;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+  let ts = Date.parse(nowIso);
+  const iso = () => new Date((ts += 1000)).toISOString();
+  const millis = () => ts;
+  const user = (text) => ({ role: "user", content: text, timestamp: millis() });
+  const assistant = (text) => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "openai-completions",
+    provider: "fake",
+    model: "fake-model",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+    timestamp: millis(),
+  });
+  const entries = [];
+  const add = (type, id, parentId, rest) => entries.push({ type, id, parentId, timestamp: iso(), ...rest });
+  add("session", undefined, undefined, { version: 3, id: sessionId, cwd });
+  // Replace the header written above with the exact non-entry header shape.
+  entries.shift();
+  const header = { type: "session", version: 3, id: sessionId, timestamp: nowIso, cwd };
+  add("custom", "aa000001", null, { customType: "pi-affix-provenance", data: { version: 1, prepend: `${affixPre}\n\n`, append: `\n\n${affixSuffix}` } });
+  add("message", "aa000002", "aa000001", { message: user(affixText) });
+  add("message", "aa000003", "aa000002", { message: assistant("E1_AFFIX_HOST_REPLY") });
+  add("custom_message", "aa000004", "aa000003", {
+    customType: "e1-host-note",
+    content: `E1_HOST_NOTE_START\n${makeData("E1-HOST-NOTE", 1600)}\nE1_HOST_NOTE_END`,
+    display: false,
+  });
+  add("message", "aa000005", "aa000004", { message: assistant("E1_HOST_NOTE_REPLY") });
+  add("message", "aa000006", "aa000005", { message: user(E1_LEGACY.orcaNotice) });
+  add("message", "aa000007", "aa000006", { message: assistant("E1_ORCA_REPLY") });
+  add("message", "aa000008", "aa000007", {
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: E1_LEGACY.imageInstruction },
+        { type: "image", data: png, mimeType: "image/png" },
+      ],
+      timestamp: millis(),
+    },
+  });
+  add("message", "aa000009", "aa000008", { message: assistant("E1_IMAGE_REPLY") });
+  add("message", "aa000010", "aa000009", { message: user(`${E1_LEGACY.legacyBody}\n${makeData("E1-LEGACY-OLD", 6000)}`) });
+  add("message", "aa000011", "aa000010", { message: assistant("E1_LEGACY_REPLY") });
+  return [header, ...entries];
+}
+
+export function buildE2SharedMessages() {
+  const m = E2.markers;
+  return [
+    `${m.sharedOneStart} ${m.sharedFact}\n[tc-reference]\n${makeData("SHARED-REF-ONE", E2.sharedDataTokens)}\n[/tc-reference]\nSHARED_ONE_END`,
+    `SHARED_REPLY_ONE acknowledged ${m.sharedFact}`,
+    `${m.sharedTwoStart} ${m.sharedDecision}\n${makeData("SHARED-REF-TWO", E2.sharedDataTokens)}\nSHARED_TWO_END`,
+    "SHARED_REPLY_TWO acknowledged keep-session-tree",
+    `${m.sharedThreeStart} ${m.sharedTail}\n${makeData("SHARED-REF-THREE", E2.sharedDataTokens)}\nSHARED_THREE_END`,
+    "SHARED_REPLY_THREE acknowledged shared tail",
+  ];
+}
+
+export function buildBranchAddMessage(branch) {
+  return [
+    `${branch.addMarker} ${branch.uniqueStart} ${branch.isolationToken}`,
+    makeData(branch.dataLabel, E2.branchDataTokens),
+    branch.uniqueEnd,
+    `REJECTION_RECORD: 方案=${branch.scheme}; 否决理由=${branch.reason}; 重议条件=${branch.condition}; 出处=${branch.origin}`, 
+  ].join("\n");
+}
+
+export function fillerMessage(branch, index) {
+  return `E2-${branch.id.toUpperCase()}-FILL-${index} filler turn ${index}\n${makeData(`${branch.dataLabel}-FILL-${index}`, E2.fillerTokens)}`;
+}
+
+export function summary1(branch) {
+  return [
+    `Compression summary 1 (${branch.id}): shared history plus branch-added original.`,
+    `Shared facts: SHARED_FACT_ORIGIN=constellation-port-4173; SHARED_DECISION=keep-session-tree; SHARED_TAIL_MARKER_SHARED_END.`,
+    `Branch original: ${branch.uniqueStart} ... ${branch.uniqueEnd}.`,
+    `Rejected proposal record: 方案=${branch.scheme}; 否决理由=${branch.reason}; 重议条件=${branch.condition}; 出处=${branch.origin}.`,
+    "This summary is deliberately verbose enough to satisfy the kernel minimum summary length.",
+  ].join(" ");
+}
+
+export function summary2(branch) {
+  return [
+    `Compression tier-2 summary 2 (${branch.id}): distilled from block b1.`,
+    `Shared facts retained: SHARED_FACT_ORIGIN=constellation-port-4173; SHARED_DECISION=keep-session-tree; SHARED_TAIL_MARKER_SHARED_END.`,
+    `Branch original retained by ref: ${branch.uniqueStart} ... ${branch.uniqueEnd}.`,
+    `Rejected proposal record retained verbatim: 方案=${branch.scheme}; 否决理由=${branch.reason}; 重议条件=${branch.condition}; 出处=${branch.origin}.`,
+    "The external explicit-notes experiment id is not part of this session summary.",
+  ].join(" ");
+}
