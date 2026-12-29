@@ -4486,6 +4486,18 @@ function isToolMessage(message) {
 function isAssistantAct(msg) {
   return msg.role === "assistant" && (msg.contentType === "text" || msg.contentType === "tool-call");
 }
+function isAssistantWireItem(msg) {
+  return msg.role === "assistant" && (msg.contentType === "text" || msg.contentType === "tool-call" || msg.contentType === "reasoning");
+}
+function runPhaseOf(msg) {
+  if (msg.contentType === "reasoning") return 0;
+  if (msg.contentType === "text") return 1;
+  return 2;
+}
+function startsWithReasoning(msg) {
+  if (msg.contentType === "reasoning") return true;
+  return msg.role === "assistant" && (msg.contentType === "text" || msg.contentType === "tool-call") && (msg.thinkingTokens ?? 0) > 0;
+}
 function computeTurnGroups(messages) {
   const resultIdByCallId = /* @__PURE__ */ new Map();
   for (const msg of messages) {
@@ -4563,13 +4575,38 @@ function buildIntegrityPre(messages) {
       }
     }
   }
+  const groups = computeTurnGroups(messages);
+  const turnKeyById = /* @__PURE__ */ new Map();
+  groups.forEach((members, groupIndex) => {
+    for (const id of members) turnKeyById.set(id, groupIndex);
+  });
+  let orphanRunKey = null;
+  for (let i = 0; i < messages.length; i++) {
+    const m2 = messages[i];
+    if (!m2.id) continue;
+    if (turnKeyById.has(m2.id)) {
+      orphanRunKey = null;
+      continue;
+    }
+    if (m2.role === "assistant" && m2.contentType === "reasoning") {
+      if (orphanRunKey === null) {
+        orphanRunKey = -(i + 1);
+        turnKeyById.set(m2.id, orphanRunKey);
+      } else {
+        turnKeyById.set(m2.id, orphanRunKey);
+      }
+    } else {
+      orphanRunKey = null;
+    }
+  }
   return {
     reasoningIds,
     callIds,
     callMessages,
     callIdByMessageId,
     resultIdByCallId,
-    groups: computeTurnGroups(messages)
+    groups,
+    turnKeyById
   };
 }
 function computeIntegrityWithdrawals(messages, foldedIds, pre, invisibleIds) {
@@ -4583,6 +4620,7 @@ function computeIntegrityWithdrawals(messages, foldedIds, pre, invisibleIds) {
   const callIdByMessageId = built.callIdByMessageId;
   const resultIdByCallId = built.resultIdByCallId;
   const groups = built.groups;
+  let splitRunCount = 0;
   let changed = true;
   while (changed) {
     changed = false;
@@ -4617,12 +4655,100 @@ function computeIntegrityWithdrawals(messages, foldedIds, pre, invisibleIds) {
       withdrawn.add(resultId);
       changed = true;
     }
+    const sep = computeRunSeparationWithdrawals(
+      messages,
+      remaining,
+      invisibleIds,
+      built
+    );
+    if (sep.withdrawn.size > 0) {
+      for (const id of sep.withdrawn) {
+        remaining.delete(id);
+        withdrawn.add(id);
+      }
+      splitRunCount += sep.junctionCount;
+      changed = true;
+    }
+    if (sep.needsFullWithdrawal && remaining.size > 0) {
+      const toWithdraw = Array.from(remaining);
+      for (const id of toWithdraw) {
+        withdrawn.add(id);
+        remaining.delete(id);
+      }
+      changed = true;
+    }
   }
   return {
     withdrawn,
     splitTurnCount: handledTurns.size,
-    splitPairCount: handledPairs.size
+    splitPairCount: handledPairs.size,
+    splitRunCount
   };
+}
+function computeRunSeparationWithdrawals(messages, remaining, invisibleIds, built) {
+  const withdrawn = /* @__PURE__ */ new Set();
+  let junctionCount = 0;
+  let needsFullWithdrawal = false;
+  let prev = null;
+  let prevIndex = -1;
+  let prevKey;
+  for (let i = 0; i < messages.length; i++) {
+    const m2 = messages[i];
+    if (!m2.id || isSummaryMessageId(m2.id)) continue;
+    if (remaining.has(m2.id)) continue;
+    if (invisibleIds !== void 0 && invisibleIds.has(m2.id)) continue;
+    if (isAssistantWireItem(m2)) {
+      const key = built.turnKeyById.get(m2.id);
+      if (prev && key !== prevKey && (startsWithReasoning(m2) || runPhaseOf(m2) < runPhaseOf(prev))) {
+        const separator = pickRunSeparator(
+          messages,
+          prevIndex + 1,
+          i,
+          remaining,
+          withdrawn
+        );
+        if (separator !== null) {
+          withdrawn.add(separator);
+          junctionCount++;
+        } else if (gapHasFoldOwned(messages, prevIndex + 1, i, remaining)) {
+          needsFullWithdrawal = true;
+        }
+      }
+      prev = m2;
+      prevIndex = i;
+      prevKey = key;
+    } else {
+      prev = null;
+    }
+  }
+  return { withdrawn, junctionCount, needsFullWithdrawal };
+}
+function gapHasFoldOwned(messages, from, to, remaining) {
+  for (let j2 = from; j2 < to; j2++) {
+    const cand = messages[j2];
+    if (!cand.id || isSummaryMessageId(cand.id)) continue;
+    if (remaining.has(cand.id)) return true;
+  }
+  return false;
+}
+function pickRunSeparator(messages, from, to, remaining, alreadyPicked) {
+  let userPick = null;
+  let systemPick = null;
+  let otherPick = null;
+  for (let j2 = from; j2 < to; j2++) {
+    const cand = messages[j2];
+    if (!cand.id || isSummaryMessageId(cand.id)) continue;
+    if (!remaining.has(cand.id) || alreadyPicked.has(cand.id)) continue;
+    if (isAssistantWireItem(cand)) continue;
+    if (cand.role === "user" && cand.contentType === "text") {
+      if (!userPick) userPick = cand.id;
+    } else if (cand.role === "system") {
+      if (!systemPick) systemPick = cand.id;
+    } else if (!otherPick) {
+      otherPick = cand.id;
+    }
+  }
+  return userPick ?? systemPick ?? otherPick;
 }
 function adjustBoundariesForReasoningPairs(startIndex, endIndex, messages) {
   if (startIndex > endIndex) {
@@ -4751,6 +4877,7 @@ function projectUnit(input) {
   let withdrawnIds = /* @__PURE__ */ new Set();
   let splitTurnCount = 0;
   let splitPairCount = 0;
+  let splitRunCount = 0;
   const shared = input.shared;
   const byId = shared?.byId;
   const msgById = (id) => byId === void 0 ? input.messages.find((m2) => m2.id === id) : input.messages[byId.get(id) ?? -1];
@@ -4983,11 +5110,18 @@ function projectUnit(input) {
     );
     splitTurnCount = initial.splitTurnCount;
     splitPairCount = initial.splitPairCount;
+    splitRunCount = initial.splitRunCount;
     if (initial.withdrawn.size > 0) {
       const splitDesc = [
         splitTurnCount > 0 ? `${splitTurnCount} turn(s)` : null,
-        splitPairCount > 0 ? `${splitPairCount} tool call/result pair(s)` : null
+        splitPairCount > 0 ? `${splitPairCount} tool call/result pair(s)` : null,
+        splitRunCount > 0 ? `${splitRunCount} assistant run boundary(ies)` : null
       ].filter((part) => part !== null).join(" and ");
+      const turnOrPair = splitTurnCount > 0 || splitPairCount > 0;
+      const causeText = [
+        turnOrPair ? "a visible tool-call must keep its reasoning run and its results" : null,
+        splitRunCount > 0 ? "two assistant turns may never merge into one run" : null
+      ].filter((c) => c !== null).join(", and ");
       if (!isMerge) {
         withdrawnIds = initial.withdrawn;
         for (const id of initial.withdrawn) effectiveMessageIds.delete(id);
@@ -4999,13 +5133,13 @@ function projectUnit(input) {
               kind: "split",
               degradable: true,
               error: new Error(
-                `Range would split ${splitDesc} at the protected-zone boundary: a visible tool-call must keep its reasoning run and its results (strict providers reject a rebuilt request that lost either). Shrink the range to end before the turn starts, or wait until the whole turn ages out of the protected zone.`
+                `Range would split ${splitDesc}: ${causeText} (strict providers reject a rebuilt request that breaks these). ${turnOrPair ? "Shrink the range to end before the turn starts, or wait until the whole turn ages out of the protected zone." : "Fold a range that keeps the two assistant turns apart instead."}`
               )
             }
           });
         }
         warnings.push(
-          `Withdrawn ${beforeWithdraw - filteredIds.length} message(s) from compression range to keep ${splitDesc} intact (visible tool-call would lose its reasoning run or its results).`
+          `Withdrawn ${beforeWithdraw - filteredIds.length} message(s) from compression range to keep ${splitDesc} intact (${causeText}).`
         );
       } else {
         const unfoldable = new Set(
@@ -5223,6 +5357,7 @@ function projectUnit(input) {
       withdrawnIds,
       splitTurnCount,
       splitPairCount,
+      splitRunCount,
       targetTier,
       outputTier,
       isBlockBoundary
@@ -7109,10 +7244,21 @@ function applySingleRange(input) {
     }
     if (projection.fatal.kind === "split" && projection.fatal.degradable) {
       const highest = highestUsedIndex(input.state.messageRefs);
+      const turnOrPair = projection.splitTurnCount > 0 || projection.splitPairCount > 0;
+      const runMerge = projection.splitRunCount > 0 || !turnOrPair;
+      const gate = [
+        turnOrPair ? "keeps every visible tool call's reasoning run and its results together" : null,
+        runMerge ? "keeps the two assistant turns separated" : null
+      ].filter((s) => s !== null).join(", and ");
+      const wouldBreak = [
+        turnOrPair ? "split that turn at the protected-zone boundary" : null,
+        runMerge ? "merge two assistant runs" : null
+      ].filter((s) => s !== null).join(" or ");
+      const remedy = turnOrPair ? "it cannot fold until the whole turn ages out of the protected zone" : "the two assistant turns cannot share a fold \u2014 fold a range that keeps them apart";
       return {
         tokens: 0,
         warnings: [
-          `Range ${input.spec.startRef}..${input.spec.endRef} folded nothing \u2014 the integrity gate keeps every visible tool call's reasoning run and its results together, and folding this range would split that turn at the protected-zone boundary, so the range was withdrawn in full instead of split. Nothing failed; do not resend this range as-is \u2014 it cannot fold until the whole turn ages out of the protected zone. Session highest allocated ref is ${highest > 0 ? indexToRef(highest) : "none"} \u2014 target older ranges only.`
+          `Range ${input.spec.startRef}..${input.spec.endRef} folded nothing \u2014 the integrity gate ${gate}, and folding this range would ${wouldBreak}, so the range was withdrawn in full instead of split. Nothing failed; do not resend this range as-is \u2014 ${remedy}. Session highest allocated ref is ${highest > 0 ? indexToRef(highest) : "none"} \u2014 target older ranges only.`
         ],
         noop: true
       };

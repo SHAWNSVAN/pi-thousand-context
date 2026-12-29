@@ -53,11 +53,20 @@ function messageText(msg) {
       if (tc?.function?.arguments) text += `\n${tc.function.name} ${tc.function.arguments}`;
     }
   }
+  if (typeof msg.arguments === "string") text += `\n${msg.name || ""} ${msg.arguments}`;
+  if (typeof msg.output === "string") text += `\n${msg.output}`;
+  else if (Array.isArray(msg.output)) text += `\n${extractText(msg.output)}`;
   return text;
 }
 
+function requestItems(body) {
+  if (Array.isArray(body.messages)) return body.messages;
+  if (Array.isArray(body.input)) return body.input;
+  return [];
+}
+
 function latestUserText(body) {
-  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  const msgs = requestItems(body);
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (msgs[i]?.role !== "user") continue;
     const text = messageText(msgs[i]);
@@ -69,7 +78,7 @@ function latestUserText(body) {
 
 function selectRoute(body) {
   const userText = latestUserText(body);
-  const allText = (Array.isArray(body.messages) ? body.messages : []).map(messageText).join("\n");
+  const allText = requestItems(body).map(messageText).join("\n");
   let best = null;
   let bestLen = -1;
   for (let i = 0; i < routes.length; i++) {
@@ -99,7 +108,7 @@ function nextStep(route) {
 }
 
 function findRef(body, marker) {
-  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  const msgs = requestItems(body);
   for (const msg of msgs) {
     const text = messageText(msg);
     if (!text.includes(marker)) continue;
@@ -112,9 +121,9 @@ function findRef(body, marker) {
 }
 
 function lastToolResultText(body) {
-  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  const msgs = requestItems(body);
   for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i]?.role === "tool") return messageText(msgs[i]);
+    if (msgs[i]?.role === "tool" || msgs[i]?.type === "function_call_output") return messageText(msgs[i]);
   }
   return "";
 }
@@ -196,7 +205,7 @@ function sse(res, model, chunks, usage) {
 }
 
 function estimatePromptTokens(body) {
-  const text = (Array.isArray(body.messages) ? body.messages : []).map(messageText).join("\n") + JSON.stringify(body.tools || []);
+  const text = requestItems(body).map(messageText).join("\n") + JSON.stringify(body.tools || []);
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
@@ -210,7 +219,7 @@ function buildResponse(step, body) {
       if (step.startMarker) startId = findRef(body, step.startMarker);
       if (step.endMarker) endId = findRef(body, step.endMarker);
       if (step.recommended) {
-        const msgs = Array.isArray(body.messages) ? body.messages : [];
+        const msgs = requestItems(body);
         for (let i = msgs.length - 1; i >= 0 && (!startId || !endId); i--) {
           const t = messageText(msgs[i]);
           const section = t.match(/Compressible ranges[^\n]*\n([\s\S]*?)(?:\n\n|\n💡|$)/);
@@ -290,6 +299,106 @@ function handleChat(req, res, rawBody) {
   }
 }
 
+function sseResponses(res, model, items, usage) {
+  const respId = `resp_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  const createdAt = Math.floor(Date.now() / 1000);
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+    "access-control-allow-origin": "*",
+  });
+  const emit = (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  emit("response.created", {
+    type: "response.created",
+    response: { id: respId, object: "response", created_at: createdAt, status: "in_progress", model, output: [] },
+  });
+  items.forEach((item, index) => {
+    emit("response.output_item.added", { type: "response.output_item.added", output_index: index, item });
+    emit("response.output_item.done", { type: "response.output_item.done", output_index: index, item });
+  });
+  emit("response.completed", {
+    type: "response.completed",
+    response: {
+      id: respId,
+      object: "response",
+      created_at: createdAt,
+      status: "completed",
+      model,
+      output: items,
+      usage: {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens: usage.input_tokens + usage.output_tokens,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 },
+      },
+    },
+  });
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
+
+function handleResponses(req, res, rawBody) {
+  requestSeq += 1;
+  const seq = String(requestSeq).padStart(4, "0");
+  let body = {};
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    res.writeHead(400);
+    res.end(JSON.stringify({ error: "invalid json" }));
+    return;
+  }
+  fs.writeFileSync(path.join(RAW_DIR, `${seq}.json`), rawBody);
+  const route = selectRoute(body);
+  const { step, idx } = route ? nextStep(route) : { step: { respond: "text", text: "REPLAY_PROVIDER_ERROR: no route matched" }, idx: -1 };
+  const response = buildResponse(step, body);
+  const model = body.model || "fake-model";
+  const items = [];
+  if (typeof step.reasoning === "string" && step.reasoning.length > 0) {
+    items.push({
+      id: `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: step.reasoning }],
+      content: [{ type: "reasoning_text", text: step.reasoning }],
+      encrypted_content: `enc_${crypto.randomBytes(8).toString("hex")}`,
+    });
+  }
+  if (response.kind === "tool") {
+    items.push({
+      id: `fc_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      type: "function_call",
+      call_id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      name: response.toolName,
+      arguments: JSON.stringify(response.args),
+      status: "completed",
+    });
+  } else {
+    items.push({
+      id: `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: response.text, annotations: [] }],
+    });
+  }
+  const inputTokens = estimatePromptTokens(body);
+  const outputTokens = Math.max(1, Math.ceil(JSON.stringify(items).length / 4));
+  const usage = { input_tokens: inputTokens, output_tokens: outputTokens };
+  fs.writeFileSync(path.join(RESP_DIR, `${seq}.json`), JSON.stringify({
+    seq,
+    route: route ? (route.id || route.match) : null,
+    routeStep: idx,
+    response,
+    outputItems: items.map((it) => ({ id: it.id, type: it.type, name: it.name || null, call_id: it.call_id || null })),
+  }, null, 2));
+  log(`request ${seq} route=${route ? (route.id || route.match) : "none"} step=${idx} responses ${response.kind === "tool" ? `tool=${response.toolName} args=${JSON.stringify(response.args).length}ch` : `text=${response.text.length}ch`}`);
+  sseResponses(res, model, items, usage);
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && (req.url === "/v1/models" || req.url === "/models")) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -305,7 +414,11 @@ const server = http.createServer((req, res) => {
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
     const rawBody = Buffer.concat(chunks).toString("utf8");
-    if (req.url && (req.url.endsWith("/chat/completions") || req.url.endsWith("/responses"))) {
+    if (req.url && req.url.endsWith("/responses")) {
+      handleResponses(req, res, rawBody);
+      return;
+    }
+    if (req.url && req.url.endsWith("/chat/completions")) {
       handleChat(req, res, rawBody);
       return;
     }

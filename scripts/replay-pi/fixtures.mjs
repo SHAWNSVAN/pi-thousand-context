@@ -302,3 +302,134 @@ export function buildE1BudgetMessages() {
     ],
   };
 }
+
+// ── E3: Responses wire roles, assistant runs, tool-call pairing ──────────────
+
+export const E3 = {
+  markers: {
+    affixPre: "E3_AFFIX_PRE_HEAD",
+    affixBody: "E3_AFFIX_HUMAN_BODY exact instruction keep",
+    affixSuffix: "E3_AFFIX_SUFFIX_TAIL",
+    affixReply: "E3_AFFIX_REPLY",
+    orcaNotice:
+      "You have 3 orchestration messages. Run `orca orchestration check --run run_e3_replay --terminal term_e3_replay`.",
+    orcaReply: "E3_ORCA_REPLY",
+    imageInstruction: "E3_IMAGE_INSTRUCTION exact text beside image",
+    imageReply: "E3_IMAGE_REPLY",
+    oldLegacyBody: "E3_OLD_LEGACY_BODY retained historical user text",
+    a0: "E3_ACK_0",
+    hostNoteStart: "E3_HOST_NOTE_START",
+    hostNoteEnd: "E3_HOST_NOTE_END",
+    hostNoteData: "[E3-HOST-NOTE-0001]",
+    toolCallId: "call_e3_tool_1",
+    toolText: "E3_TOOL_TEXT_BEFORE_CALL",
+    toolCommand: "echo E3_TOOL_PAIR_OK",
+    toolResult: "E3_TOOL_RESULT_VALUE",
+    a1: "E3_ACK_1",
+    recentOneData: "[E3-RECENT-ONE-0001]",
+    recentTwoData: "[E3-RECENT-TWO-0001]",
+    current: "E3_CURRENT_PROMPT final isolated instruction",
+  },
+  data: {
+    oldLegacyTokens: 6000,
+    hostNoteTokens: 1800,
+    recentTokens: 3000,
+  },
+  compressSummary:
+    "E3 role/ID fold summary: folded the tool exchange and host note between two reasoning assistant turns while keeping the Orca host separator, tool-call pairing, and Affix/image/legacy/recent/current protection intact on the Responses wire. This summary is long enough for the minimum length gate.",
+};
+
+export function buildE3Entries({ cwd, sessionId, nowIso }) {
+  const m = E3.markers;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+  const affixPre = `${m.affixPre}\n${makeData("E3-AFFIX-PRE", 900)}`;
+  const affixSuffix = `${makeData("E3-AFFIX-SUF", 900)}\n${m.affixSuffix}`;
+  const affixText = `${affixPre}\n\n${m.affixBody}\n\n${affixSuffix}`;
+  let ts = Date.parse(nowIso);
+  const iso = () => new Date((ts += 1000)).toISOString();
+  const millis = () => ts;
+  const reasoningBlock = (id) => {
+    const text = `E3_SEED_REASONING_${id} confidential plan`;
+    const item = {
+      id: `rs_seed_e3_${id}`,
+      type: "reasoning",
+      summary: [{ type: "summary_text", text }],
+      content: [{ type: "reasoning_text", text }],
+      encrypted_content: `enc_e3_${id}`,
+    };
+    return { type: "thinking", thinking: text, thinkingSignature: JSON.stringify(item) };
+  };
+  const usage = () => ({
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  const user = (content) => ({ role: "user", content, timestamp: millis() });
+  const assistant = (id, text, { thinking = true, toolCalls = [] } = {}) => ({
+    role: "assistant",
+    content: [
+      ...(thinking ? [reasoningBlock(id)] : []),
+      { type: "text", text },
+      ...toolCalls,
+    ],
+    api: "openai-responses",
+    provider: "fake",
+    model: "fake-model",
+    usage: usage(),
+    stopReason: toolCalls.length > 0 ? "toolUse" : "stop",
+    timestamp: millis(),
+  });
+  const toolResult = (callId, toolName, text) => ({
+    role: "toolResult",
+    toolCallId: callId,
+    toolName,
+    content: [{ type: "text", text }],
+    isError: false,
+    timestamp: millis(),
+  });
+  const header = { type: "session", version: 3, id: sessionId, timestamp: nowIso, cwd };
+  const entries = [];
+  const add = (type, id, parentId, rest) => entries.push({ type, id, parentId, timestamp: iso(), ...rest });
+  add("custom", "aa000001", null, {
+    customType: "pi-affix-provenance",
+    data: { version: 1, prepend: `${affixPre}\n\n`, append: `\n\n${affixSuffix}` },
+  });
+  add("message", "aa000002", "aa000001", { message: user(affixText) });
+  add("message", "aa000003", "aa000002", { message: assistant("affix", m.affixReply) });
+  add("message", "aa000004", "aa000003", {
+    message: user([
+      { type: "text", text: m.imageInstruction },
+      { type: "image", data: png, mimeType: "image/png" },
+    ]),
+  });
+  add("message", "aa000005", "aa000004", { message: assistant("image", m.imageReply) });
+  add("message", "aa000006", "aa000005", {
+    message: user(`${m.oldLegacyBody}\n${makeData("E3-LEGACY-OLD", E3.data.oldLegacyTokens)}`),
+  });
+  add("message", "aa000007", "aa000006", { message: assistant("a0", m.a0) });
+  add("message", "aa000008", "aa000007", { message: user(m.orcaNotice) });
+  add("message", "aa000009", "aa000008", {
+    message: assistant("a2", m.toolText, {
+      toolCalls: [{ type: "toolCall", id: m.toolCallId, name: "bash", arguments: { command: m.toolCommand } }],
+    }),
+  });
+  add("message", "aa000010", "aa000009", { message: toolResult(m.toolCallId, "bash", m.toolResult) });
+  add("custom_message", "aa000011", "aa000010", {
+    customType: "e3-host-note",
+    content: `${m.hostNoteStart}\n${makeData("E3-HOST-NOTE", E3.data.hostNoteTokens)}\n${m.hostNoteEnd}`,
+    display: false,
+  });
+  add("message", "aa000012", "aa000011", { message: assistant("a1", m.a1) });
+  add("message", "aa000013", "aa000012", {
+    message: user(`${m.recentOneData} recent surviving user turn one\n${makeData("E3-RECENT-ONE", E3.data.recentTokens)}`),
+  });
+  add("message", "aa000014", "aa000013", { message: assistant("recent1", "E3_RECENT_REPLY_1", { thinking: false }) });
+  add("message", "aa000015", "aa000014", {
+    message: user(`${m.recentTwoData} recent surviving user turn two\n${makeData("E3-RECENT-TWO", E3.data.recentTokens)}`),
+  });
+  add("message", "aa000016", "aa000015", { message: assistant("recent2", "E3_RECENT_REPLY_2", { thinking: false }) });
+  return [header, ...entries];
+}

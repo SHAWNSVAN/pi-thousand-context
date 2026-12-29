@@ -20,12 +20,16 @@ import type { CoreMessage } from "./types.js";
  * @returns disjoint member-id arrays; a message appears in at most one group.
  */
 export declare function computeTurnGroups(messages: CoreMessage[]): string[][];
-/** Which folded ids the rebuild cannot keep folded, and how many turns and
- *  call/result pairs that covers. */
+/** Which folded ids the rebuild cannot keep folded, and how many turns,
+ *  call/result pairs, and assistant-run junctions that covers. */
 export interface IntegrityWithdrawals {
     withdrawn: Set<string>;
     splitTurnCount: number;
     splitPairCount: number;
+    /** #9122: assistant-run junctions the gate had to separate — pairs of
+     *  visible assistant messages from different turns that the fold's
+     *  (strippable) anchors would otherwise join into a single assistant run. */
+    splitRunCount: number;
 }
 /** Precomputed per-MESSAGE inputs of {@link computeIntegrityWithdrawals} (#5337
  *  option A): everything that depends only on `messages`, not on `foldedIds`,
@@ -42,6 +46,12 @@ export interface IntegrityPre {
     callIdByMessageId: Map<string, string>;
     resultIdByCallId: Map<string, string>;
     groups: string[][];
+    /** #9122: per-message assistant-run key. Grouped members share their group
+     *  index; an orphan reasoning run (no companion burst) gets a distinct
+     *  negative key per contiguous run, so the members of ONE orphan run never
+     *  flag each other while different runs do. Every assistant wire item with
+     *  an id has a key. */
+    turnKeyById: Map<string, number>;
 }
 /** One-pass build of {@link IntegrityPre} for a message array. */
 export declare function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre;
@@ -54,6 +64,10 @@ export declare function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre
  *     withdrawn wholesale (all members stay visible).
  *   - INV2 — a tool-call and its tool-result are one exchange: a pair the fold
  *     would split is withdrawn together.
+ *   - INV3 — (#9122) when the fold's strippable anchors would leave two
+ *     assistant messages from different turns adjacent — merging them into a
+ *     single assistant run — one non-assistant separator message is withdrawn
+ *     so the two runs stay separated on every wire.
  *
  * The two invariants feed each other. Withdrawing a call for INV2 leaves a turn
  * whose reasoning still folds while its call now stays visible — exactly the
@@ -63,7 +77,10 @@ export declare function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre
  * once.
  *
  * The reverse direction stays allowed (#564): reasoning and text may stay
- * visible while the call and its result fold, since that leaves a valid stream.
+ * visible while the call and its result fold. INV3 (#9122) is what keeps that
+ * promise real on strict wires: the joined stream must never place two
+ * assistant turns adjacent without a separator, or the server-side anchor
+ * strip merges them into one illegal assistant run.
  *
  * Coverage is not "kept". An id in `invisibleIds` is already hidden by an
  * active block: it neither counts as folding nor as kept-visible. A covered

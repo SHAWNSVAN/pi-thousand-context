@@ -13,9 +13,11 @@ import {
   E1_LEGACY,
   E1_BUDGET,
   E2,
+  E3,
   buildE1ReferenceMessages,
   buildE1LegacyEntries,
   buildE1BudgetMessages,
+  buildE3Entries,
   buildE2SharedMessages,
   buildBranchAddMessage,
   fillerMessage,
@@ -45,7 +47,7 @@ function parseArgs(argv) {
     else if (a === "--port-base") opts.portBase = Number(argv[++i]);
     else if (a === "--mode") opts.mode = argv[++i];
     else if (a === "--help" || a === "-h") {
-      process.stdout.write("Usage: node scripts/replay-pi/run.mjs --suite all|e1|e2 --out <dir> [--notes-dir <dir>] [--port-base 18500] [--mode baseline|candidate|observe]\n");
+      process.stdout.write("Usage: node scripts/replay-pi/run.mjs --suite all|e1|e2|e3 --out <dir> [--notes-dir <dir>] [--port-base 18500] [--mode baseline|candidate|observe]\n");
       process.exit(0);
     } else throw new Error(`unknown argument: ${a}`);
   }
@@ -112,7 +114,7 @@ function writeScenarioConfig(ws, opts) {
     providers: {
       fake: {
         baseUrl: `http://127.0.0.1:${opts.port}`,
-        api: "openai-completions",
+        api: opts.api || "openai-completions",
         apiKey: "fake",
         models: [model],
       },
@@ -255,10 +257,15 @@ function contentText(content) {
   return parts.join("\n");
 }
 
+function wireItemsOf(body) {
+  if (Array.isArray(body?.messages)) return body.messages;
+  if (Array.isArray(body?.input)) return body.input;
+  return [];
+}
+
 function requestText(req) {
   if (req._text !== undefined) return req._text;
-  const msgs = Array.isArray(req.body.messages) ? req.body.messages : [];
-  req._text = msgs.map((m) => contentText(m.content)).join("\n");
+  req._text = wireItemsOf(req.body).map((m) => messageText(m)).join("\n");
   return req._text;
 }
 
@@ -267,11 +274,14 @@ function messageText(m) {
   if (Array.isArray(m.tool_calls)) {
     for (const tc of m.tool_calls) t += `\n${tc?.function?.name || ""} ${tc?.function?.arguments || ""}`;
   }
+  if (typeof m.arguments === "string") t += `\n${m.name || ""} ${m.arguments}`;
+  if (typeof m.output === "string") t += `\n${m.output}`;
+  else if (Array.isArray(m.output)) t += `\n${contentText(m.output)}`;
   return t;
 }
 
 function extractRefForMarker(req, marker) {
-  const msgs = Array.isArray(req.body.messages) ? req.body.messages : [];
+  const msgs = wireItemsOf(req.body);
   for (const m of msgs) {
     const t = messageText(m);
     if (!t.includes(marker)) continue;
@@ -368,16 +378,201 @@ function readResponses(ws) {
   return fs.readdirSync(dir).filter((f) => /^\d+\.json$/.test(f)).sort().map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")));
 }
 
+function assistantRunViolations(run) {
+  let phase = -1;
+  let seenReasoning = false;
+  const kinds = run.map((x) => String(x).split(":")[0]);
+  for (const kind of kinds) {
+    if (kind === "reasoning") {
+      if (phase > 0 || seenReasoning) {
+        return `illegal assistant run [${kinds.join(" -> ")}]: reasoning after later phase`;
+      }
+      phase = Math.max(phase, 0);
+      seenReasoning = true;
+    } else if (kind === "message") {
+      if (phase === 2) {
+        return `illegal assistant run [${kinds.join(" -> ")}]: message after tool-call`;
+      }
+      phase = Math.max(phase, 1);
+    } else {
+      phase = 2;
+    }
+  }
+  return null;
+}
+
+function auditResponsesBody(body) {
+  const items = Array.isArray(body.input) ? body.input : [];
+  const roleViolations = [];
+  const runViolations = [];
+  const runs = [];
+  const calls = [];
+  const results = [];
+  const pending = new Set();
+  let run = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    runs.push(run.slice());
+    const v = assistantRunViolations(run);
+    if (v) runViolations.push(v);
+    run = [];
+  };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.type === "reasoning") {
+      if (pending.size > 0) roleViolations.push(`reasoning[${i}] while tool outputs pending: ${[...pending].join(",")}`);
+      run.push("reasoning");
+      continue;
+    }
+    if ((it.type === "message" || it.type === undefined) && it.role === "assistant") {
+      if (pending.size > 0) roleViolations.push(`assistant[${i}] while tool outputs pending: ${[...pending].join(",")}`);
+      run.push("message");
+      continue;
+    }
+    if (it.type === "function_call" || it.type === "custom_tool_call") {
+      const id = it.call_id;
+      if (!id) roleViolations.push(`function_call[${i}] missing call_id`);
+      else {
+        if (calls.includes(id)) roleViolations.push(`duplicate tool_call_id ${id}`);
+        calls.push(id);
+        pending.add(id);
+      }
+      run.push(`tool-call:${id || "(missing)"}`);
+      continue;
+    }
+    if (it.type === "function_call_output" || it.type === "custom_tool_call_output") {
+      const id = it.call_id;
+      if (!id) roleViolations.push(`function_call_output[${i}] missing call_id`);
+      else {
+        results.push(id);
+        if (!calls.includes(id)) roleViolations.push(`orphan tool result ${id}`);
+        else if (!pending.has(id)) roleViolations.push(`duplicate/unmatched tool result ${id}`);
+        pending.delete(id);
+      }
+      flush();
+      continue;
+    }
+    if (pending.size > 0) {
+      roleViolations.push(`${it.type || it.role} item[${i}] while tool outputs pending: ${[...pending].join(",")}`);
+    }
+    flush();
+  }
+  flush();
+  if (pending.size > 0) roleViolations.push(`unanswered tool calls at end: ${[...pending].join(",")}`);
+  const duplicateResults = results.filter((id, i) => results.indexOf(id) !== i);
+  for (const id of [...new Set(duplicateResults)]) roleViolations.push(`duplicate tool result id ${id}`);
+  return {
+    wire: "openai-responses",
+    violations: [...roleViolations, ...runViolations],
+    roleViolations,
+    runViolations,
+    runs,
+    calls,
+    results,
+    orphanResults: results.filter((id) => !calls.includes(id)),
+    unanswered: calls.filter((id) => !results.includes(id)),
+    duplicateCalls: calls.filter((id, i) => calls.indexOf(id) !== i),
+    duplicateResults,
+  };
+}
+
+function auditChatBody(body) {
+  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  const roleViolations = [];
+  const runViolations = [];
+  const runs = [];
+  const calls = [];
+  const results = [];
+  const pending = new Set();
+  let run = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    runs.push(run.slice());
+    const v = assistantRunViolations(run);
+    if (v) runViolations.push(v);
+    run = [];
+  };
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === "tool") {
+      const id = m.tool_call_id;
+      if (!id) roleViolations.push(`tool[${i}] missing tool_call_id`);
+      else {
+        results.push(id);
+        if (!calls.includes(id)) roleViolations.push(`orphan tool result ${id}`);
+        else if (!pending.has(id)) roleViolations.push(`duplicate/unmatched tool result ${id}`);
+        pending.delete(id);
+      }
+      flush();
+      continue;
+    }
+    if (m.role === "assistant") {
+      if (pending.size > 0) roleViolations.push(`assistant[${i}] while tool outputs pending: ${[...pending].join(",")}`);
+      if (typeof m.reasoning_content === "string" && m.reasoning_content.length > 0) run.push("reasoning");
+      if (contentText(m.content).trim().length > 0) run.push("message");
+      const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+      for (const tc of tcs) {
+        const id = tc?.id;
+        if (!id) roleViolations.push(`assistant[${i}] tool_call missing id`);
+        else {
+          if (calls.includes(id)) roleViolations.push(`duplicate tool_call_id ${id}`);
+          calls.push(id);
+          pending.add(id);
+        }
+        run.push(`tool-call:${id || "(missing)"}`);
+      }
+      continue;
+    }
+    if (pending.size > 0) roleViolations.push(`${m.role}[${i}] while tool outputs pending: ${[...pending].join(",")}`);
+    flush();
+  }
+  flush();
+  if (pending.size > 0) roleViolations.push(`unanswered tool calls at end: ${[...pending].join(",")}`);
+  const duplicateResults = results.filter((id, i) => results.indexOf(id) !== i);
+  for (const id of [...new Set(duplicateResults)]) roleViolations.push(`duplicate tool result id ${id}`);
+  return {
+    wire: "openai-completions",
+    violations: [...roleViolations, ...runViolations],
+    roleViolations,
+    runViolations,
+    runs,
+    calls,
+    results,
+    orphanResults: results.filter((id) => !calls.includes(id)),
+    unanswered: calls.filter((id) => !results.includes(id)),
+    duplicateCalls: calls.filter((id, i) => calls.indexOf(id) !== i),
+    duplicateResults,
+  };
+}
+
+function auditRequest(req) {
+  return Array.isArray(req?.body?.input) ? auditResponsesBody(req.body) : auditChatBody(req?.body || {});
+}
+
+function auditRequests(reqs) {
+  return reqs.map((req, i) => ({ seq: i + 1, ...auditRequest(req) }));
+}
+
+function auditScenarioRequests(outRoot, name) {
+  const dir = path.join(outRoot, "raw", name, "provider", "requests");
+  if (!fs.existsSync(dir)) return null;
+  const reqs = fs.readdirSync(dir).filter((f) => /^\d+\.json$/.test(f)).sort().map((file) => {
+    const raw = fs.readFileSync(path.join(dir, file), "utf8");
+    return { file, raw, body: JSON.parse(raw) };
+  });
+  return { wireAudits: auditRequests(reqs) };
+}
+
 function requestInventory(reqs) {
   return reqs.map((r, i) => {
-    const msgs = Array.isArray(r.body.messages) ? r.body.messages : [];
+    const msgs = wireItemsOf(r.body);
     return {
       seq: i + 1,
       sha256: r.sha256,
       bytes: r.bytes,
       model: r.body.model || null,
       messageCount: msgs.length,
-      roles: msgs.map((m) => m.role),
+      roles: msgs.map((m) => m.role || m.type || "?"),
       tools: Array.isArray(r.body.tools) ? r.body.tools.map((t) => t?.function?.name || t?.name || "?") : [],
       rawFile: path.join("provider", "requests", r.file),
     };
@@ -1315,12 +1510,189 @@ async function finalizeE2(opts, scenarioName, ws, port, vars, provider) {
   return result;
 }
 
+// ── E3: Responses wire role order, assistant-run grammar, tool-call pairing ──
+
+async function runE3Roles(opts, port) {
+  const name = "e3-roles";
+  const ws = createScenarioWorkspace(opts.out, name);
+  writeScenarioConfig(ws, {
+    port,
+    contextWindow: 60000,
+    maxTokens: 2048,
+    modelInput: ["text", "image"],
+    api: "openai-responses",
+    acpConfig: { debug: true },
+  });
+  const sessionId = "55555555-5555-4555-8555-555555555555";
+  const seedFile = path.join(ws.sessions, `2026-12-29T02-00-00-000Z_${sessionId}.jsonl`);
+  const entries = buildE3Entries({ cwd: ws.cwd, sessionId, nowIso: "2026-12-29T02:00:00.000Z" });
+  fs.writeFileSync(seedFile, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const m = E3.markers;
+  const routes = [
+    {
+      id: "E3-ROLES-FOLD",
+      match: m.current,
+      steps: [
+        {
+          respond: "compress",
+          startMarker: "You have 3 orchestration messages",
+          endMarker: m.hostNoteEnd,
+          topic: "E3 role and tool-call pairing fold",
+          summary: E3.compressSummary,
+        },
+        { respond: "text", text: "E3_FINAL_ACK completed", reasoning: "E3_FINAL_REASONING recorded" },
+      ],
+    },
+  ];
+  const provider = await startProvider(ws, port, { routes });
+  const env = makeEnv(ws, opts);
+  const runs = [];
+  try {
+    runs.push(runPi(ws, env, {}, "e3-current", ["--session", seedFile], m.current));
+  } finally {
+    try { provider.kill(); } catch {}
+  }
+  const reqs = readRequests(ws);
+  const session = readSession(ws, seedFile);
+  const invariants = [];
+  const baseline = [];
+  const candidate = [];
+  const observations = {};
+  check(invariants, "E3 Responses session resumed by real Pi", runs.every((r) => r.exitCode === 0), `${runs.length} run`);
+  check(invariants, "E3 provider requests captured", reqs.length >= 2, `${reqs.length} requests`);
+  check(invariants, "E3 isolation stays under run root", ws.home.startsWith(opts.out) && ws.agentDir.startsWith(opts.out), ws.home);
+  check(invariants, "E3 provider saw Responses wire input arrays", reqs.every((r) => Array.isArray(r.body.input)), reqs.map((r) => Array.isArray(r.body.input)).join(","));
+  const before = reqs[0];
+  const after = reqs[reqs.length - 1];
+  const audits = auditRequests(reqs);
+  const beforeAudit = audits[0];
+  const afterAudit = audits[audits.length - 1];
+  const beforeText = requestText(before);
+  const afterText = requestText(after);
+  const beforeJson = JSON.stringify(before.body);
+  const afterJson = JSON.stringify(after.body);
+  const allViolations = audits.flatMap((a) => a.violations.map((v) => `req${a.seq}: ${v}`));
+  const pairingOk = audits.every(
+    (a) =>
+      a.duplicateCalls.length === 0 &&
+      a.duplicateResults.length === 0 &&
+      a.orphanResults.length === 0 &&
+      a.unanswered.length === 0 &&
+      JSON.stringify([...a.calls].sort()) === JSON.stringify([...a.results].sort()),
+  );
+  const foldedCallRemoved = beforeAudit.calls.includes(m.toolCallId) && !afterAudit.calls.includes(m.toolCallId) && !afterAudit.results.includes(m.toolCallId);
+  const blocks = blockSummary(session.state);
+  observations.before = {
+    hasOrcaSeparator: beforeText.includes(m.orcaNotice),
+    hasHostNoteStart: beforeText.includes(m.hostNoteStart),
+    hasHostNoteData: beforeText.includes(m.hostNoteData),
+    hasToolCall: beforeAudit.calls.includes(m.toolCallId),
+    hasToolResult: beforeAudit.results.includes(m.toolCallId),
+  };
+  observations.after = {
+    hasOrcaSeparator: afterText.includes(m.orcaNotice),
+    hasHostNoteStart: afterText.includes(m.hostNoteStart),
+    hasHostNoteData: afterText.includes(m.hostNoteData),
+    hasSummary: afterText.includes(E3.compressSummary),
+    hasToolCall: afterAudit.calls.includes(m.toolCallId),
+    hasToolResult: afterAudit.results.includes(m.toolCallId),
+    affixBody: afterText.includes(m.affixBody),
+    affixSuffix: afterText.includes(m.affixSuffix),
+    orcaNotice: afterText.includes(m.orcaNotice),
+    imageInstruction: afterText.includes(m.imageInstruction),
+    imagePngData: afterJson.includes("iVBORw0KGgo"),
+    oldLegacyBody: afterText.includes(m.oldLegacyBody),
+    recentOne: afterText.includes(m.recentOneData),
+    recentTwo: afterText.includes(m.recentTwoData),
+    current: afterText.includes(m.current),
+  };
+  observations.wire = {
+    before: { calls: beforeAudit.calls, results: beforeAudit.results, runs: beforeAudit.runs, violations: beforeAudit.violations },
+    after: { calls: afterAudit.calls, results: afterAudit.results, runs: afterAudit.runs, violations: afterAudit.violations },
+  };
+  observations.blocks = blocks;
+  observations.requestInventory = requestInventory(reqs);
+  check(
+    candidate,
+    "E3 candidate: fold applied while the separating Orca message stays visible and the host note target is folded",
+    observations.before.hasOrcaSeparator &&
+      observations.before.hasHostNoteStart &&
+      observations.before.hasHostNoteData &&
+      observations.after.hasOrcaSeparator &&
+      !observations.after.hasHostNoteStart &&
+      !observations.after.hasHostNoteData &&
+      observations.after.hasSummary &&
+      Array.isArray(blocks) &&
+      blocks.some((b) => b.active),
+    JSON.stringify({ before: observations.before, after: observations.after, blocks }),
+  );
+  check(
+    candidate,
+    "E3 candidate: no illegal assistant run or role-order violation on Responses wire before or after fold",
+    audits.every((a) => a.runViolations.length === 0 && a.roleViolations.length === 0),
+    allViolations.join("; "),
+  );
+  check(
+    candidate,
+    "E3 candidate: tool_call_id pairing stays one-to-one with no duplicate/dangling IDs and folded call/result pair removed cleanly",
+    pairingOk && foldedCallRemoved && beforeAudit.calls.includes(m.toolCallId) && beforeAudit.results.includes(m.toolCallId),
+    JSON.stringify({ pairingOk, foldedCallRemoved, before: prettyAudit(beforeAudit), after: prettyAudit(afterAudit) }),
+  );
+  check(
+    candidate,
+    "E3 candidate: Affix/Orca/multimodal/old history/recent/current protection survives the fold",
+    observations.after.affixBody &&
+      observations.after.affixSuffix &&
+      observations.after.hasOrcaSeparator &&
+      observations.after.imageInstruction &&
+      observations.after.imagePngData &&
+      observations.after.oldLegacyBody &&
+      observations.after.recentOne &&
+      observations.after.recentTwo &&
+      observations.after.current,
+    JSON.stringify(observations.after),
+  );
+  const result = {
+    name,
+    kind: "E3",
+    status: scenarioStatus(invariants, baseline, candidate),
+    port,
+    config: { api: "openai-responses", contextWindow: 60000, maxTokens: 2048, modelInput: ["text", "image"], acpConfig: { debug: true } },
+    runs,
+    invariants,
+    baseline,
+    candidate,
+    observations,
+    sessionFile: seedFile,
+    stateBeforeReload: null,
+    stateAfterReload: null,
+  };
+  writeScenarioEvidence(opts.out, result);
+  return result;
+}
+
+function prettyAudit(a) {
+  return {
+    wire: a.wire,
+    violations: a.violations,
+    roleViolations: a.roleViolations,
+    runViolations: a.runViolations,
+    runs: a.runs,
+    calls: a.calls,
+    results: a.results,
+    orphanResults: a.orphanResults,
+    unanswered: a.unanswered,
+    duplicateCalls: a.duplicateCalls,
+    duplicateResults: a.duplicateResults,
+  };
+}
+
 async function main() {
   fs.mkdirSync(ARGS.out, { recursive: true });
   const info = backgroundInfo();
   const results = [];
   let port = ARGS.portBase;
-  const suites = ARGS.suite === "all" ? ["e1", "e2"] : [ARGS.suite];
+  const suites = ARGS.suite === "all" ? ["e1", "e2", "e3"] : [ARGS.suite];
   if (suites.includes("e1")) {
     results.push(await runE1Reference(ARGS, port++));
     results.push(await runE1Legacy(ARGS, port++));
@@ -1329,6 +1701,19 @@ async function main() {
   if (suites.includes("e2")) {
     results.push(await runE2(ARGS, port++, "e2-summary"));
     results.push(await runE2(ARGS, port++, "e2-notes"));
+  }
+  if (suites.includes("e3")) {
+    results.push(await runE3Roles(ARGS, port++));
+  }
+  for (const r of results) {
+    const audit = auditScenarioRequests(ARGS.out, r.name);
+    if (audit) {
+      r.observations.wireAudits = audit.wireAudits;
+      const violations = audit.wireAudits.flatMap((a) => a.violations.map((v) => `req${a.seq}: ${v}`));
+      check(r.candidate, "wire audit: role order, tool-call ID pairing, and assistant-run grammar legal across captured requests", violations.length === 0, violations.join("; "));
+      r.status = scenarioStatus(r.invariants, r.baseline, r.candidate || []);
+      writeScenarioEvidence(ARGS.out, r);
+    }
   }
   const summary = {
     background: info,

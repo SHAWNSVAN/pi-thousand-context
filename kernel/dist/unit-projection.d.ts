@@ -84,6 +84,7 @@ export interface UnitProjection {
     withdrawnIds: Set<string>;
     splitTurnCount: number;
     splitPairCount: number;
+    splitRunCount: number;
     targetTier: CompressionTier;
     outputTier: CompressionTier;
     isBlockBoundary: boolean;

@@ -12,9 +12,13 @@ export interface CoreMessage {
      *  along with this message every request but is NOT part of `text` (e.g. Pi's
      *  `{type:"thinking"}` parts, which are resent each turn but invisible in the
      *  visible text projection). Metering-only: never rendered, truncated, or
-     *  indexed. The host MUST attach it to exactly one core per original message
-     *  (e.g. the first emitted core) — split tool-call cores sharing a base id
-     *  must not repeat it or totals are multiplied. */
+     *  indexed. A message carrying thinkingTokens also opens its wire assistant
+     *  run at the reasoning phase for fold integrity (#9122): two adjacent
+     *  assistant turns where the later one carries thinking would regress the
+     *  Responses grammar (reasoning* -> message* -> function_call*). The host
+     *  MUST attach it to exactly one core per original message (e.g. the first
+     *  emitted core) — split tool-call cores sharing a base id must not repeat
+     *  it or totals are multiplied. */
     thinkingTokens?: number;
     /** Host-declared checkpoint carrier (#335): this message is the host's own
      *  rendered summary of an earlier compression block (e.g. a host-managed
