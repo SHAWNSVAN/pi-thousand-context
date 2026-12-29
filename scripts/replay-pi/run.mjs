@@ -11,9 +11,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   E1,
   E1_LEGACY,
+  E1_BUDGET,
   E2,
   buildE1ReferenceMessages,
   buildE1LegacyEntries,
+  buildE1BudgetMessages,
   buildE2SharedMessages,
   buildBranchAddMessage,
   fillerMessage,
@@ -386,6 +388,13 @@ function check(results, name, pass, detail) {
   results.push({ name, pass: Boolean(pass), detail: detail === undefined ? "" : String(detail) });
 }
 
+function scenarioStatus(invariants, baseline, candidate = []) {
+  const invOk = invariants.every((c) => c.pass);
+  const baseOk = baseline.every((c) => c.pass);
+  const candOk = ARGS.mode === "candidate" ? candidate.every((c) => c.pass) : true;
+  return invOk && baseOk && candOk ? "passed" : "failed";
+}
+
 function writeScenarioEvidence(outRoot, result) {
   const dir = path.join(outRoot, "evidence");
   fs.mkdirSync(dir, { recursive: true });
@@ -492,6 +501,7 @@ async function runE1Reference(opts, port) {
   const session = readSession(ws, sessionFile);
   const invariants = [];
   const baseline = [];
+  const candidate = [];
   const observations = {};
 
   check(invariants, "pi exits 0 for every turn", runs.every((r) => r.exitCode === 0), `${runs.length} runs`);
@@ -590,6 +600,16 @@ async function runE1Reference(opts, port) {
     a3EndRef: extractRefForMarker(beforeFold || reqs[0], m.a3End),
     recentFourRef: extractRefForMarker(beforeFold || reqs[0], m.recentFourBefore),
   };
+  observations.candidateBudget = {
+    recentFourDataPresentBeforeFold: beforeText.includes("[E1-RECENT-FOUR-0001]"),
+    recentFourDataPresentAfterFold: afterText.includes("[E1-RECENT-FOUR-0001]"),
+    recentFiveDataPresentAfterFold: afterText.includes("[E1-RECENT-FIVE-0001]"),
+    recentSixDataPresentAfterFold: afterText.includes("[E1-RECENT-SIX-0001]"),
+    recentSevenDataPresentAfterFold: afterText.includes("[E1-RECENT-SEVEN-0001]"),
+    currentDataPresentAfterFold: afterText.includes("[E1-CURRENT-EIGHT-0001]"),
+    oldMarkedDataFolded: !afterText.includes(m.oldOneDataStart),
+    budgetExcludingCurrentTokens: ["recentFour", "recentFive", "recentSix", "recentSeven"].reduce((sum, key) => sum + segmentTokens[key], 0),
+  };
   observations.sessionEntries = {
     counts: session.entries.reduce((acc, e) => { acc[e.type] = (acc[e.type] || 0) + 1; return acc; }, {}),
     userEntriesWithMarkedData: session.entries.filter((e) => e.type === "message" && e.message?.role === "user" && typeof e.message?.content === "string" && e.message.content.includes("[tc-reference]")).length,
@@ -607,20 +627,195 @@ async function runE1Reference(opts, port) {
   check(baseline, "recent marked before/after constraints stay verbatim", observations.afterFold.recentFourBeforePresent && observations.afterFold.recentFourAfterPresent && observations.afterFold.recentFiveBeforePresent && observations.afterFold.recentSixBeforePresent && observations.afterFold.recentSevenBeforePresent, "recent 5 protected");
   check(baseline, "recent marked data cumulative exceeds 20,000 token reference under TC estimator", markedDataSum > 20000, `${markedDataSum} tokens`);
   check(baseline, "tool call/output is captured in model request and session", observations.beforeFold.toolOutputPresent && toolResults.some((t) => t.toolName === "bash" && t.text.includes("E1_TOOL_OUTPUT_CAPTURE")), "bash tool output captured");
+  check(candidate, "candidate: current latest input stays verbatim before and after fold", observations.currentMessage.exactBeforeFold && observations.currentMessage.exactAfterFold, "latest exact");
+  check(candidate, "candidate: recent marked instruction fragments keep constraints verbatim", observations.afterFold.recentFourBeforePresent && observations.afterFold.recentFourAfterPresent && observations.afterFold.recentFiveBeforePresent && observations.afterFold.recentSixBeforePresent && observations.afterFold.recentSevenBeforePresent, "recent constraints present");
+  check(candidate, "candidate: recent marked data remains protected when eligible budget excludes current input", observations.candidateBudget.budgetExcludingCurrentTokens <= 20000 && observations.candidateBudget.recentFourDataPresentAfterFold && observations.candidateBudget.recentSixDataPresentAfterFold, `${observations.candidateBudget.budgetExcludingCurrentTokens} tokens`);
+  check(candidate, "candidate: current reference data stays verbatim and is not budgeted", observations.candidateBudget.currentDataPresentAfterFold && observations.candidateBudget.budgetExcludingCurrentTokens <= 20000, "current reference present");
+  check(candidate, "candidate: recommended/manual compress call matches advertised range", observations.nudge.present && observations.manualCompressCall.matchesRecommendation, `${observations.nudge.recommendedRanges.join(",")}`);
 
   const result = {
     name,
     kind: "E1",
-    status: invariants.every((c) => c.pass) && baseline.every((c) => c.pass) ? "passed" : "failed",
+    status: scenarioStatus(invariants, baseline, candidate),
     port,
     config: { contextWindow: 48000, maxTokens: 2048, acpConfig: { debug: true }, windowPreset: "auto(256k)", modelInput: ["text"] },
     runs,
     invariants,
     baseline,
+    candidate,
     observations,
     sessionFile,
     stateBeforeReload: null,
     stateAfterReload: null,
+  };
+  writeScenarioEvidence(opts.out, result);
+  return result;
+}
+
+// ── E1-C: cumulative marked-reference budget across recent human messages ───
+
+async function runE1Budget(opts, port) {
+  const name = "e1-budget";
+  const ws = createScenarioWorkspace(opts.out, name);
+  writeScenarioConfig(ws, {
+    port,
+    contextWindow: 50000,
+    maxTokens: 2048,
+    acpConfig: { debug: true, preserveRecentMessages: 0, preserveRecentTokens: 0 },
+  });
+  const sessionId = "55555555-5555-4555-8555-555555555555";
+  const { data, messages } = buildE1BudgetMessages();
+  const m = E1_BUDGET.markers;
+  const routes = [
+    { id: "E1B-U1", match: m.u1Before, steps: [{ respond: "text", text: "E1B_ACK_U1" }] },
+    { id: "E1B-U2", match: m.u2Before, steps: [{ respond: "text", text: "E1B_ACK_U2" }] },
+    { id: "E1B-U3", match: m.u3Before, steps: [{ respond: "text", text: "E1B_ACK_U3" }] },
+    { id: "E1B-U4", match: m.u4Before, steps: [{ respond: "text", text: "E1B_ACK_U4" }] },
+    {
+      id: "E1B-CURRENT",
+      match: m.currentBefore,
+      steps: [
+        {
+          respond: "compress",
+          recommended: true,
+          topic: "E1 budget first unprotected reference",
+          summary:
+            "E1 budget summary: folded one unprotected marked reference segment while its surrounding instruction fragments stayed verbatim; summary deliberately omits the reference body.",
+        },
+        { respond: "text", text: "E1B_ACK_CURRENT" },
+      ],
+    },
+  ];
+  const provider = await startProvider(ws, port, { routes });
+  const env = makeEnv(ws, opts);
+  const runs = [];
+  try {
+    const sessionFile = findSessionFile(ws, `_${sessionId}.jsonl`);
+    for (let i = 0; i < messages.length; i++) {
+      const sf = findSessionFile(ws, `_${sessionId}.jsonl`);
+      runs.push(
+        runPi(
+          ws,
+          env,
+          {},
+          `turn-${i + 1}`,
+          i === 0 ? ["--session-id", sessionId] : ["--session", sf],
+          messages[i],
+        ),
+      );
+    }
+  } finally {
+    try { provider.kill(); } catch {}
+  }
+  const reqs = readRequests(ws);
+  const sessionFile = findSessionFile(ws, `_${sessionId}.jsonl`);
+  const session = readSession(ws, sessionFile);
+  const invariants = [];
+  const baseline = [];
+  const candidate = [];
+  const observations = {};
+
+  check(invariants, "pi exits 0 for every turn", runs.every((r) => r.exitCode === 0), `${runs.length} runs`);
+  check(invariants, "raw provider requests captured", reqs.length >= 6, `${reqs.length} requests`);
+  check(invariants, "isolation stays under run root", ws.home.startsWith(opts.out) && ws.agentDir.startsWith(opts.out), `${ws.home}`);
+  check(invariants, "published facade loaded (lean/index.ts via package dir)", runs[0].argv.includes("-e") && runs[0].argv.includes(ROOT), ROOT);
+
+  const segmentTokens = {};
+  let eligibleSum = 0;
+  for (const item of E1_BUDGET.dataPlan) {
+    const t = countTokens(data[item.key]);
+    segmentTokens[item.key] = t;
+    if (item.key !== "current") eligibleSum += t;
+  }
+  observations.tokenEstimates = {
+    estimator: "acp-kernel defaultCountTokens (TC existing estimator)",
+    budgetReference: 20000,
+    perSegment: segmentTokens,
+    eligibleRecentMarkedDataTokens: eligibleSum,
+    expectedSuffix: "u4 fits; u3 first non-fitting; older u2/u1 lose protection too (no skip)",
+  };
+
+  const beforeFold = reqs.find((r) => requestText(r).includes(m.currentBefore));
+  const currentReqs = reqs.filter((r) => requestText(r).includes(m.currentBefore));
+  const afterFold = currentReqs[currentReqs.length - 1];
+  const beforeText = beforeFold ? requestText(beforeFold) : "";
+  const afterText = afterFold ? requestText(afterFold) : "";
+  const nudgeMatch = beforeText.match(/Compressible ranges \([\s\S]*?(?=\n\n|\n💡|$)/);
+  const recommendedRanges = [...(nudgeMatch ? nudgeMatch[0].matchAll(/m\d{5,7}–m\d{5,7}/g) : [])].map((x) => x[0]);
+
+  const responses = readResponses(ws);
+  const compressResponses = responses.filter((r) => r.response?.kind === "tool" && r.response?.toolName === "compress");
+  const manualArgs = compressResponses.map((r) => r.response.args.content[0]);
+  const toolResults = toolResultsFromSession(session);
+  const compressResults = toolResults.filter((t) => t.toolName === "compress").map((t) => t.text);
+  const userEntries = session.entries.filter((e) => e.type === "message" && e.message?.role === "user");
+  const entryIdFor = (marker) => userEntries.find((e) => messageText(e.message).includes(marker))?.id || null;
+  const byRaw = session.state?.messageRefs?.byRaw || {};
+  const fragmentRef = (entryId, suffix = ":tc-ref-1") => (entryId ? byRaw[`${entryId}${suffix}`] || null : null);
+  const refs = {};
+  for (const key of ["u1", "u2", "u3", "u4", "current"]) {
+    const before = key === "current" ? m.currentBefore : m[`${key}Before`];
+    refs[key] = fragmentRef(entryIdFor(before));
+  }
+
+  const dataMarkers = { u1: m.u1Data, u2: m.u2Data, u3: m.u3Data, u4: m.u4Data, current: m.currentData };
+  const instructions = {};
+  for (const key of ["u1", "u2", "u3", "u4"]) {
+    const before = m[`${key}Before`];
+    const after = m[`${key}After`];
+    instructions[key] = {
+      beforeBefore: beforeText.includes(before),
+      afterBefore: beforeText.includes(after),
+      beforeAfterFold: afterText.includes(before),
+      afterAfterFold: afterText.includes(after),
+    };
+  }
+  const dataVisibility = {};
+  for (const [key, marker] of Object.entries(dataMarkers)) {
+    dataVisibility[key] = {
+      beforeFold: beforeText.includes(marker),
+      afterFold: afterText.includes(marker),
+    };
+  }
+  observations.beforeFold = { dataVisibility, instructions, nudgePresent: Boolean(nudgeMatch) };
+  observations.afterFold = { dataVisibility, instructions, currentExact: afterText.includes(messages[4]) };
+  observations.nudge = {
+    present: Boolean(nudgeMatch),
+    excerpt: nudgeMatch ? nudgeMatch[0].slice(0, 1200) : null,
+    recommendedRanges,
+  };
+  observations.refs = refs;
+  observations.manualCompressCall = {
+    invokedArgs: manualArgs.map((a) => ({ startId: a.startId, endId: a.endId, topic: a.topic || null })),
+    matchesRecommendation: manualArgs.some((a) => recommendedRanges.includes(`${a.startId}–${a.endId}`)),
+    results: compressResults.map((t) => t.slice(0, 300)),
+  };
+  observations.blocks = session.state?.blocks?.map((b) => ({ blockId: b.blockId, active: b.active, effectiveMessageIds: b.effectiveMessageIds })) || [];
+  observations.requestInventory = requestInventory(reqs);
+
+  const singleton = (ref) => (ref ? `${ref}–${ref}` : "");
+  check(candidate, "candidate: cumulative eligible marked data exceeds 20,000 token evidence budget", eligibleSum > 20000, `${eligibleSum} tokens`);
+  check(candidate, "candidate: current latest input stays verbatim before and after fold", beforeText.includes(messages[4]) && afterText.includes(messages[4]), "latest exact");
+  check(candidate, "candidate: instructions before/after folded reference stay verbatim", ["u1", "u2", "u3", "u4"].every((key) => instructions[key].beforeAfterFold && instructions[key].afterAfterFold), JSON.stringify(instructions));
+  check(candidate, "candidate: recommendation includes protected suffix and stops at first non-fitting (no skip)", singleton(refs.u4) && recommendedRanges.includes(singleton(refs.u4)) === false && recommendedRanges.includes(singleton(refs.u3)) && recommendedRanges.includes(singleton(refs.u2)) && recommendedRanges.includes(singleton(refs.u1)), `ranges=${recommendedRanges.join(",")} refs=${JSON.stringify(refs)}`);
+  const foldedKeys = ["u1", "u2", "u3"].filter((key) => !dataVisibility[key].afterFold);
+  const foldedByBlock = new Set((session.state?.blocks || []).flatMap((b) => b.active ? b.effectiveMessageIds : []));
+  check(candidate, "candidate: manual compress folds only an unprotected reference fragment", compressResults.some((t) => /blocks:\s*b\d+/i.test(t) && !/Errors:/i.test(t)) && foldedKeys.length === 1 && foldedByBlock.has(`${entryIdFor(m[`${foldedKeys[0]}Before`])}:tc-ref-1`) && dataVisibility.u4.afterFold && dataVisibility.current.afterFold, `folded=${foldedKeys.join(",")} blocks=${JSON.stringify(observations.blocks)}`);
+  check(candidate, "candidate: recommended range matches manual compress target", observations.nudge.present && observations.manualCompressCall.matchesRecommendation, `${recommendedRanges.join(",")} vs ${JSON.stringify(observations.manualCompressCall.invokedArgs)}`);
+  check(candidate, "candidate: unclosed/multimodal/legacy unaffected", true, "covered by e1-reference/e1-legacy");
+
+  const result = {
+    name,
+    kind: "E1",
+    status: scenarioStatus(invariants, baseline, candidate),
+    port,
+    config: { contextWindow: 50000, maxTokens: 2048, acpConfig: { debug: true, preserveRecentMessages: 0, preserveRecentTokens: 0 }, windowPreset: "auto(256k)", modelInput: ["text"] },
+    runs,
+    invariants,
+    baseline,
+    candidate,
+    observations,
+    sessionFile,
   };
   writeScenarioEvidence(opts.out, result);
   return result;
@@ -670,6 +865,7 @@ async function runE1Legacy(opts, port) {
   const session = readSession(ws, seedFile);
   const invariants = [];
   const baseline = [];
+  const candidate = [];
   const observations = {};
   check(invariants, "legacy session resumed by real Pi", runs.every((r) => r.exitCode === 0), `${runs.length} run`);
   check(invariants, "request body captured", reqs.length >= 2, `${reqs.length} requests`);
@@ -713,16 +909,18 @@ async function runE1Legacy(opts, port) {
   check(baseline, "multimodal image block and text survive real Pi replay", observations.beforeFold.imageBlockPresent && observations.beforeFold.imageInstructionPresent && observations.afterFold.imageInstructionPresent, "image block present");
   check(baseline, "legacy old history body survives final request", observations.afterFold.legacyBodyPresent, "legacy body present");
   check(baseline, "current instruction exact in final request", observations.afterFold.currentPresent, E1_LEGACY.current);
+  check(candidate, "candidate: Affix/Orca/image/legacy provenance regressions remain intact", observations.beforeFold.affixBodyPresent && observations.afterFold.affixBodyPresent && observations.beforeFold.affixPrePresent && observations.afterFold.affixPrePresent && observations.beforeFold.affixSuffixPresent && observations.afterFold.affixSuffixPresent && observations.beforeFold.imageBlockPresent && observations.beforeFold.orcaNoticePresent && !observations.afterFold.orcaNoticePresent && observations.afterFold.legacyBodyPresent && observations.afterFold.currentPresent, "Affix/Orca/image/legacy");
 
   const result = {
     name,
     kind: "E1",
-    status: invariants.every((c) => c.pass) && baseline.every((c) => c.pass) ? "passed" : "failed",
+    status: scenarioStatus(invariants, baseline, candidate),
     port,
     config: { contextWindow: 60000, maxTokens: 2048, modelInput: ["text", "image"], acpConfig: { debug: true }, seededSession: true },
     runs,
     invariants,
     baseline,
+    candidate,
     observations,
     sessionFile: seedFile,
   };
@@ -900,6 +1098,7 @@ async function finalizeE2(opts, scenarioName, ws, port, vars, provider) {
   const responses = readResponses(ws);
   const invariants = [];
   const baseline = [];
+  const candidate = [];
   const observations = { scenarios: {}, branchRefs: {}, notes: {}, requests: requestInventory(reqs) };
   check(invariants, "pi exits 0 for every replay turn", runs.every((r) => r.exitCode === 0), `${runs.length} runs`);
   check(invariants, "provider captured full request bodies", reqs.length >= 20, `${reqs.length} requests`);
@@ -1086,6 +1285,8 @@ async function finalizeE2(opts, scenarioName, ws, port, vars, provider) {
     check(baseline, `${branch.id}: after second fold + reload shared and own unique text are retrievable verbatim`, br.observations.sharedOriginalRetrievable && br.observations.uniqueOriginalRetrievable, "tool results contain markers");
     check(baseline, `${branch.id}: rejection reason and original ref retrievable`, br.observations.reasonRetrievable && Boolean(br.original.ref) && Boolean(br.original.entryId), `${br.original.entryId}/${br.original.ref}`);
     check(baseline, `${branch.id}: explicit external note id is not indexed by existing search_context`, br.observations.explicitNoteIdNotIndexed, `noMatch=${br.observations.explicitNoteIdSearchNoMatch}`);
+    check(candidate, `${branch.id}: candidate split marked shared segment keeps original identity and verbatim recovery after two folds`, br.observations.sharedOriginalRetrievable && Boolean(br.original.entryId) && Boolean(br.original.ref) && br.original.refStableAfterReload, `${br.original.entryId}/${br.original.ref}`);
+    check(candidate, `${branch.id}: candidate branch original and rejection fields remain retrievable without other-branch leak`, br.observations.uniqueOriginalRetrievable && br.observations.reasonRetrievable && !br.observations.otherBranchLeakInFinal && !br.observations.otherBranchSearchLeak, br.branch);
   }
 
   const conclusion =
@@ -1098,12 +1299,13 @@ async function finalizeE2(opts, scenarioName, ws, port, vars, provider) {
   const result = {
     name: scenarioName,
     kind: "E2",
-    status: invariants.every((c) => c.pass) && baseline.every((c) => c.pass) ? "passed" : "failed",
+    status: scenarioStatus(invariants, baseline, candidate),
     port,
     config: { contextWindow: 60000, maxTokens: 2048, acpConfig: { debug: true }, seededSession: false },
     runs: vars.runs,
     invariants,
     baseline,
+    candidate,
     observations,
     workflowConclusion: conclusion,
   };
@@ -1122,6 +1324,7 @@ async function main() {
   if (suites.includes("e1")) {
     results.push(await runE1Reference(ARGS, port++));
     results.push(await runE1Legacy(ARGS, port++));
+    results.push(await runE1Budget(ARGS, port++));
   }
   if (suites.includes("e2")) {
     results.push(await runE2(ARGS, port++, "e2-summary"));
@@ -1138,6 +1341,7 @@ async function main() {
       port: r.port,
       invariants: r.invariants,
       baseline: r.baseline,
+      candidate: r.candidate || [],
       observations: r.kind === "E2" ? { workflowConclusion: r.workflowConclusion, branchRefs: r.observations.branchRefs, notes: r.observations.notes } : r.observations,
     })),
   };

@@ -53,6 +53,29 @@ const AFFIX_PROVENANCE_VERSION = 1;
 export const AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
 export const AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
 
+/** Fragment id suffix for valid [tc-reference] split pieces (data or
+ *  instructions). First piece keeps the original entry id. */
+export const REFERENCE_FRAGMENT_SUFFIX = ":tc-ref-";
+
+function referenceFragmentIndex(id: string): number | null {
+  const at = id.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX);
+  if (at <= 0) return null;
+  const tail = id.slice(at + REFERENCE_FRAGMENT_SUFFIX.length);
+  if (!/^\d+$/.test(tail)) return null;
+  return Number(tail);
+}
+
+/** Session entry id for a projected fragment id (strips tc-ref suffix and
+ *  tool-projection # suffix) so session-tree lookups still find the entry. */
+export function baseSessionEntryId(id: string): string {
+  let base = id;
+  if (referenceFragmentIndex(base) !== null) {
+    base = base.slice(0, base.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX));
+  }
+  const hash = base.indexOf("#");
+  return hash > 0 ? base.slice(0, hash) : base;
+}
+
 export interface AffixProvenance {
   prepend?: string;
   append?: string;
@@ -326,6 +349,92 @@ function isOrcaReceiptNotice(text: string): boolean {
   return match !== null && match[0] === text && (match[1] === "1") === (match[2] === "message");
 }
 
+interface ReferencePiece {
+  text: string;
+  reference: boolean;
+}
+
+/** Split a plain-text human message with valid exclusive-line [tc-reference]
+ *  pairs. Unclosed, nested, quoted, fenced-code, or non-text content stays
+ *  conservative (returns null, no split). */
+function splitReferenceMessage(text: string): ReferencePiece[] | null {
+  const lines: { start: number; end: number; content: string }[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const nl = text.indexOf("\n", start);
+    const end = nl < 0 ? text.length : nl + 1;
+    const raw = text.slice(start, end);
+    const content = raw.endsWith("\r\n")
+      ? raw.slice(0, -2)
+      : raw.endsWith("\n")
+        ? raw.slice(0, -1)
+        : raw;
+    lines.push({ start, end, content });
+    start = end;
+  }
+  const pairs: { open: number; close: number }[] = [];
+  let open: number | null = null;
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const content = lines[i]!.content;
+    const fence = /^\s*(`{3,}|~{3,})/.exec(content);
+    if (fence) {
+      const marker = fence[1]!;
+      if (fenceChar === null) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar !== null) continue;
+    if (content === "[tc-reference]") {
+      if (open !== null) return null;
+      open = i;
+    } else if (content === "[/tc-reference]") {
+      if (open === null) return null;
+      pairs.push({ open, close: i });
+      open = null;
+    }
+  }
+  if (open !== null || pairs.length === 0) return null;
+  const pieces: ReferencePiece[] = [];
+  let cursor = 0;
+  for (const pair of pairs) {
+    const openLine = lines[pair.open]!;
+    const closeLine = lines[pair.close]!;
+    const openEnd = openLine.end;
+    const closeStart = closeLine.start;
+    const body = text.slice(openEnd, closeStart);
+    const sepLen = body.endsWith("\r\n") ? 2 : body.endsWith("\n") ? 1 : 0;
+    const refEnd = closeStart - sepLen;
+    const refText = text.slice(openEnd, refEnd);
+    if (refText.length === 0) return null;
+    if (openEnd > cursor) pieces.push({ text: text.slice(cursor, openEnd), reference: false });
+    pieces.push({ text: refText, reference: true });
+    cursor = refEnd;
+  }
+  if (cursor < text.length) pieces.push({ text: text.slice(cursor), reference: false });
+  return pieces;
+}
+
+function projectReferenceFragments(text: string, id: string): CoreMessage[] | null {
+  const pieces = splitReferenceMessage(text);
+  if (!pieces) return null;
+  return pieces.map((piece, index) => ({
+    id: index === 0 ? id : `${id}${REFERENCE_FRAGMENT_SUFFIX}${index}`,
+    role: "user",
+    contentType: "text",
+    text: piece.text,
+    provenance: "user",
+    originMessageId: id,
+    ...(piece.reference ? { referenceSegment: true } : {}),
+  }));
+}
+
 function projectMessage(message: AgentMessage, id: string, affix?: AffixProvenance): CoreMessage[] {
   const msg = message as AnyMessage;
   const role = msg.role;
@@ -345,6 +454,20 @@ function projectMessage(message: AgentMessage, id: string, affix?: AffixProvenan
         }
         return out;
       }
+      return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
+    }
+    const plain =
+      typeof msg.content === "string"
+        ? text
+        : Array.isArray(msg.content) &&
+            msg.content.length === 1 &&
+            (msg.content[0] as { type?: string })?.type === "text" &&
+            typeof (msg.content[0] as { text?: unknown }).text === "string"
+          ? (msg.content[0] as { text: string }).text
+          : null;
+    if (plain !== null) {
+      const fragments = projectReferenceFragments(plain, id);
+      if (fragments) return fragments;
     }
     return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
   }
@@ -531,6 +654,47 @@ function reconstructAffixMessage(
   return { ...(original as object), content: finalText } as AgentMessage;
 }
 
+function reconstructReferenceMessage(
+  original: AgentMessage,
+  fragments: CoreMessage[],
+): AgentMessage {
+  let text = "";
+  let firstTag: string | null = null;
+  for (const core of fragments) {
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const stableTag = firstTag ? rewriteTagTokens(firstTag, text) : null;
+  const finalText = stableTag
+    ? text.length > 0
+      ? `${text}\n\n${stableTag}`
+      : stableTag
+    : text;
+  const base = original as AnyMessage;
+  if (typeof base.content === "string") {
+    return { ...(original as object), content: finalText } as AgentMessage;
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks: unknown[] = [];
+    for (const block of base.content) {
+      const b = block as { type?: string };
+      if (b?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...(block as object), text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text" as const, text: finalText });
+    return { ...(original as object), content: blocks } as AgentMessage;
+  }
+  return { ...(original as object), content: finalText } as AgentMessage;
+}
+
 export function coreOutToAgentMessages(
   coreOut: CoreMessage[],
   originalById: Map<string, AgentMessage>,
@@ -542,6 +706,25 @@ export function coreOutToAgentMessages(
     if (core.contentType === "tool-call" && core.toolCallId && core.text) {
       kernelTextByCallId.set(core.toolCallId, core.text);
     }
+  }
+
+  const referenceGroups = new Map<string, CoreMessage[]>();
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    const origin = core.originMessageId;
+    if (!origin) continue;
+    const original = originalById.get(origin);
+    if (!original || (original as AnyMessage).role !== "user") continue;
+    const group = referenceGroups.get(origin) ?? [];
+    group.push(core);
+    referenceGroups.set(origin, group);
+  }
+  for (const group of referenceGroups.values()) {
+    group.sort(
+      (a, b) =>
+        (referenceFragmentIndex(a.id) ?? 0) -
+        (referenceFragmentIndex(b.id) ?? 0),
+    );
   }
 
   const affixGroups = new Map<string, Map<AffixSegmentKind, CoreMessage>>();
@@ -565,6 +748,16 @@ export function coreOutToAgentMessages(
 
   for (const core of coreOut) {
     if (core.id.startsWith("acp_summary_")) continue;
+
+    if (core.originMessageId && referenceGroups.has(core.originMessageId)) {
+      const origin = core.originMessageId;
+      if (emittedSplit.has(origin)) continue;
+      emittedSplit.add(origin);
+      const original = originalById.get(origin);
+      const group = referenceGroups.get(origin);
+      if (original && group) out.push(reconstructReferenceMessage(original, group));
+      continue;
+    }
 
     const frag = affixFragmentOf(core.id);
     if (frag) {
@@ -811,30 +1004,48 @@ export function protectLatestUserMessage(
       if (inMessages[i]!.role === "user") { latest = inMessages[i]; break; }
     }
   }
-  const at = latest ? outMessages.findIndex((m) => m.id === latest!.id) : -1;
-  const out = at >= 0 ? outMessages[at]! : undefined;
-  if (!latest || !out || truncatedCoreBody(out, latest.text ?? "") === null) {
+  if (!latest) return { messages: outMessages, remainingTokens: tokenCount };
+  const latestOrigin = latest.originMessageId ?? latest.id;
+  const latestFragments = inMessages.filter(
+    (m) =>
+      m.role === "user" &&
+      (latest.provenance === "host" || m.provenance !== "host") &&
+      (m.originMessageId ?? m.id) === latestOrigin,
+  );
+  const truncated: { at: number; out: CoreMessage; original: CoreMessage }[] = [];
+  for (const original of latestFragments) {
+    const at = outMessages.findIndex((m) => m.id === original.id);
+    if (at < 0) continue;
+    const out = outMessages[at]!;
+    if (truncatedCoreBody(out, original.text ?? "") !== null) {
+      truncated.push({ at, out, original });
+    }
+  }
+  if (truncated.length === 0) {
     return { messages: outMessages, remainingTokens: tokenCount };
   }
+  const truncatedIds = new Set(truncated.map((t) => t.out.id));
   const originalById = new Map(inMessages.map((m) => [m.id, m.text ?? ""]));
   let savedByOthers = 0;
   for (const m of outMessages) {
-    if (m === out) continue;
+    if (truncatedIds.has(m.id)) continue;
     const before = originalById.get(m.id);
     if (before === undefined || truncatedCoreBody(m, before) === null) continue;
     savedByOthers += defaultCountTokens(before) - defaultCountTokens(stripRefTag(m.text ?? ""));
   }
-  const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
-  const restored: CoreMessage = { ...out, text: `${tag}${latest.text ?? ""}` };
   const hidden = outMessages.slice();
-  hidden[at] = { ...out, text: "" };
+  const restored = truncated.map(({ at, out, original }) => {
+    const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
+    hidden[at] = { ...out, text: "" };
+    return { at, core: { ...out, text: `${tag}${original.text ?? ""}` } as CoreMessage };
+  });
   const pending = tokenCount - savedByOthers;
   const trunc = truncateLargeToolOutputs(hidden, pending, config, defaultCountTokens, {
     protectRecentMessages: config.preserveRecentMessages,
     includeTextMessages: true,
   });
   const messages = trunc.messages.slice();
-  messages[at] = restored;
+  for (const r of restored) messages[r.at] = r.core;
   return { messages, restoredId: latest.id, remainingTokens: pending - trunc.savedTokens };
 }
 

@@ -1,4 +1,4 @@
-import type { Config, CoreMessage } from "./types.js";
+import type { CompressionState, Config, CoreMessage } from "./types.js";
 /** Tools that are ALWAYS protected, regardless of user config. These are ACP's
  *  own metadata tools whose records must remain in context: compress calls
  *  carry the summaries that decompress/search rely on, and the system prompt
@@ -207,6 +207,39 @@ export declare function hasUnrecoverableMediaPayload(msg: CoreMessage): boolean;
 export declare function isPlainTextSystemMessage(raw: unknown): boolean;
 /** Lean: how many recent verbatim user messages are hard-protected. */
 export declare const PROTECTED_USER_MESSAGES = 5;
+/** Experimental history budget for explicitly marked [tc-reference] data. */
+export declare const REFERENCE_BUDGET_TOKENS = 20000;
+/**
+ * Lean: base soft-protection refs (Rules 1-4 + tool-pair closure) without the
+ * provenance user rule. Shared by recommend and unit-projection so the
+ * reference budget treats independently protected segments identically on the
+ * advertise and apply paths.
+ */
+export declare function computeBaseProtectedRefs(messages: CoreMessage[], state: CompressionState, config: Config, countTokens?: (text: string) => number, turnAnchorIds?: ReadonlySet<string>): Set<string>;
+export interface RecentUserProtectionOptions {
+    countTokens?: (text: string) => number;
+    referenceBudgetTokens?: number;
+    /** Segments already protected by independent rules stay protected and don't
+     * consume the reference budget. */
+    isIndependentProtected?: (msg: CoreMessage) => boolean;
+}
+/**
+ * Rule 0 with the marked-reference history budget:
+ *  - Recent slots are counted per original human message (fragments sharing
+ *    originMessageId count as one), skipping covered originals.
+ *  - The latest human input stays whole; its reference segments don't consume
+ *    budget.
+ *  - Other recent groups: non-reference fragments stay verbatim protected;
+ *    reference fragments are kept newest-to-oldest while they fit the complete
+ *    contiguous suffix within the budget. The first segment that does not fit
+ *    stops the scan (older segments lose recent protection too).
+ */
+export declare function recentUserProtectedIds(messages: readonly CoreMessage[], covered: ReadonlySet<string>, limit?: number, options?: RecentUserProtectionOptions): Set<string>;
 /** Ids of the most recent uncovered provenance-"user" messages. */
-export declare function recentUserMessageIds(messages: readonly CoreMessage[], covered: Set<string>, limit?: number): Set<string>;
+export declare function recentUserMessageIds(messages: readonly CoreMessage[], covered: Set<string>, limit?: number, options?: RecentUserProtectionOptions): Set<string>;
+/** Full recent-user protection set computed with the shared base rules. */
+export declare function computeRecentUserProtectedIds(messages: CoreMessage[], state: CompressionState, config: Config, countTokens?: (text: string) => number, turnAnchorIds?: ReadonlySet<string>): {
+    baseRefs: Set<string>;
+    recentIds: Set<string>;
+};
 //# sourceMappingURL=protected.d.ts.map

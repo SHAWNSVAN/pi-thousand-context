@@ -17,8 +17,8 @@ import {
   isMessageLatestProtected,
   isMessageProtected,
   collectAgedCompressCallIds,
+  computeRecentUserProtectedIds,
   lastUserAnchor,
-  recentUserMessageIds,
 } from "./protected.js";
 import type { LatestProtected } from "./protected.js";
 import {
@@ -330,10 +330,22 @@ export function projectUnit(input: UnitProjectionInput): UnitProjection {
   // messages (provenance "user") is refused whole — no carve, no truncate.
   // Messages already covered by an active block are not in directMessageIds,
   // so refold/merge of legacy blocks containing user speech still works.
-  const protectedUserIds = recentUserMessageIds(
-    input.messages,
-    input.preExistingCoverage,
-  );
+  const protectedUserIds =
+    shared?.recentUserProtectedIds ??
+    computeRecentUserProtectedIds(
+      input.messages,
+      input.state,
+      input.config,
+      defaultCountTokens,
+      input.config.turnAligned === true
+        ? classifyTurnMessages(
+            input.messages,
+            input.preExistingCoverage,
+            input.config,
+            defaultCountTokens,
+          ).anchors
+        : undefined,
+    ).recentIds;
   const userHitIds = directMessageIds.filter((id) => protectedUserIds.has(id));
   if (userHitIds.length > 0) {
     const hitRefs = userHitIds
@@ -950,6 +962,9 @@ export interface ProjectionShared {
   toolPairExtremes: Map<string, [number, number]>;
   /** Last visible user anchor (drives the #3953 truncation warning note). */
   anchorMessage: CoreMessage | undefined;
+  /** Rule 0 raw message ids after the marked-reference history budget;
+   *  shared by advertise and apply so both judge the same protected set. */
+  recentUserProtectedIds: Set<string>;
   /** #8432 turn-aligned: raw ids of mid-turn user appends ("steers") —
    *  carved from fold ranges like protected exchanges. Undefined when
    *  turnAligned is off (zero cost on the default path). Immutable. */
@@ -992,6 +1007,17 @@ export function buildProjectionShared(
   }
   const byId = buildIndexByMessageId(messages);
   const covered = coveredMessageIds(state);
+  const turnAnchors =
+    config.turnAligned === true
+      ? classifyTurnMessages(messages, covered, config, countTokens).anchors
+      : undefined;
+  const recentUserProtectedIds = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors,
+  ).recentIds;
   return {
     byId,
     liveCarrierIds,
@@ -1002,6 +1028,7 @@ export function buildProjectionShared(
     pairByCallId: buildPairMap(messages),
     toolPairExtremes: buildToolPairExtremes(messages),
     anchorMessage: lastUserAnchor(messages, covered, config),
+    recentUserProtectedIds,
     integrityPre: buildIntegrityPre(messages),
     blockSpans: buildBlockIndexSpans(state, byId),
     // #8432: one classification per projection pass. Screen, report AND

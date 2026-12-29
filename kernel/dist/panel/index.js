@@ -1,9 +1,11 @@
 import {
   clampPrefix,
-  defaultCountTokens,
   formatRanges,
   viableRanges
-} from "../chunk-UZVGZCUP.js";
+} from "../chunk-P3SCPJJN.js";
+import {
+  defaultCountTokens
+} from "../chunk-YBQ7MUQS.js";
 
 // src/panel/topic.ts
 function topicFallback(summary) {

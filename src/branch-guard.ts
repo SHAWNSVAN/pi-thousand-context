@@ -18,11 +18,12 @@ import type { CompressionCore, CompressionState, CoreMessage } from "acp-kernel"
  * keep the kernel's behaviour.
  */
 
+import { baseSessionEntryId } from "./messages.js";
+
 const marks = new WeakMap<CompressionState, ReadonlySet<string>>();
 
 function baseIdOf(id: string): string {
-  const hash = id.indexOf("#");
-  return hash > 0 ? id.substring(0, hash) : id;
+  return baseSessionEntryId(id);
 }
 
 export function findOffBranchBlocks(state: CompressionState, messages: readonly CoreMessage[], persistedIds: ReadonlySet<string>): string[] {

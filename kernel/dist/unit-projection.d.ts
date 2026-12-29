@@ -130,6 +130,9 @@ export interface ProjectionShared {
     toolPairExtremes: Map<string, [number, number]>;
     /** Last visible user anchor (drives the #3953 truncation warning note). */
     anchorMessage: CoreMessage | undefined;
+    /** Rule 0 raw message ids after the marked-reference history budget;
+     *  shared by advertise and apply so both judge the same protected set. */
+    recentUserProtectedIds: Set<string>;
     /** #8432 turn-aligned: raw ids of mid-turn user appends ("steers") —
      *  carved from fold ranges like protected exchanges. Undefined when
      *  turnAligned is off (zero cost on the default path). Immutable. */

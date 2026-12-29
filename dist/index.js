@@ -20,6 +20,538 @@ import { promises as fs } from "fs";
 import { homedir as homedir3 } from "os";
 import { dirname as dirname2 } from "path";
 
+// kernel/dist/chunk-P3SCPJJN.js
+var REF_WIDTH = 5;
+var MIN_INDEX = 1;
+var MAX_INDEX = 9999999;
+var REF_PATTERN = /^m0*(\d{1,7})$/;
+var BLOCKED_REF = "BLOCKED";
+function indexToRef(index) {
+  if (!Number.isInteger(index) || index < MIN_INDEX || index > MAX_INDEX) {
+    throw new RangeError(
+      `ref index out of bounds: ${index} (allowed ${MIN_INDEX}-${MAX_INDEX})`
+    );
+  }
+  return `m${String(index).padStart(REF_WIDTH, "0")}`;
+}
+function refToIndex(ref) {
+  const match = REF_PATTERN.exec(ref.trim().toLowerCase());
+  if (!match) return null;
+  const index = Number(match[1]);
+  if (index < MIN_INDEX || index > MAX_INDEX) return null;
+  return index;
+}
+function refForRaw(map, rawId) {
+  return map.byRaw[rawId] ?? null;
+}
+function orderedRefPair(startRef, endRef) {
+  const a = refToIndex(startRef);
+  const b2 = refToIndex(endRef);
+  if (a !== null && b2 !== null && b2 < a) return [endRef, startRef];
+  return [startRef, endRef];
+}
+function assignRefs(messages, options) {
+  const map = {
+    byRaw: { ...options.existing.byRaw },
+    byRef: { ...options.existing.byRef }
+  };
+  let cursor = Number.isInteger(options.nextIndex) && options.nextIndex >= MIN_INDEX ? options.nextIndex : MIN_INDEX;
+  let newlyAssigned = 0;
+  const migratedIds = [];
+  const siblingProtected = /* @__PURE__ */ new Set();
+  for (const message of messages) {
+    if (!message.id || options.shouldSkip?.(message)) continue;
+    if (options.isProtected?.(message)) siblingProtected.add(message.id);
+  }
+  for (const message of messages) {
+    if (!message.id || options.shouldSkip?.(message)) continue;
+    const protectedNow = options.isProtected?.(message) ?? false;
+    const prev = map.byRaw[message.id];
+    if (prev) {
+      if (prev === BLOCKED_REF && !protectedNow && !siblingProtected.has(message.id)) {
+        delete map.byRaw[message.id];
+        migratedIds.push(message.id);
+      } else continue;
+    }
+    if (protectedNow) {
+      map.byRaw[message.id] = BLOCKED_REF;
+      continue;
+    }
+    const ledgerSeq = message.ledgerSeq;
+    if (typeof ledgerSeq === "number" && Number.isInteger(ledgerSeq) && ledgerSeq >= MIN_INDEX && ledgerSeq <= MAX_INDEX) {
+      const text = indexToRef(ledgerSeq);
+      if (!map.byRef[text]) {
+        map.byRaw[message.id] = text;
+        map.byRef[text] = message.id;
+        newlyAssigned++;
+        if (ledgerSeq >= cursor) cursor = ledgerSeq + 1;
+        continue;
+      }
+    }
+    const ref = allocateFreeRef(map, cursor);
+    cursor = ref.index + 1;
+    map.byRaw[message.id] = ref.text;
+    map.byRef[ref.text] = message.id;
+    newlyAssigned++;
+  }
+  return { map, nextIndex: cursor, newlyAssigned, migratedIds };
+}
+function allocateFreeRef(map, start) {
+  let candidate = Math.max(start, MIN_INDEX);
+  while (candidate <= MAX_INDEX) {
+    const text = indexToRef(candidate);
+    if (!map.byRef[text]) {
+      return { text, index: candidate };
+    }
+    candidate++;
+  }
+  throw new Error(
+    `ref capacity exhausted: cannot allocate beyond ${indexToRef(MAX_INDEX)}`
+  );
+}
+function highestUsedIndex(map) {
+  let highest = 0;
+  for (const ref of Object.values(map.byRaw)) {
+    const index = ref === BLOCKED_REF ? null : refToIndex(ref);
+    if (index !== null && index > highest) highest = index;
+  }
+  return highest;
+}
+var LANGUAGE_PRESERVATION_RULE = "Preserve the source conversation's primary language. Do not translate a monolingual conversation without a user request. For mixed-language source, preserve each segment's language. Keep code, commands, identifiers, and quoted text verbatim when the tier's fidelity rules retain them.";
+var COMPRESS_PHILOSOPHY = `Compression Philosophy:
+- All compression serves the primary task, but be frugal.
+- Context capacity is precious. Save context by compressing consumed outputs, not by avoiding tools.
+- Compress by need, not by percentage.
+- Work from summaries, not raw tool outputs. All listed ranges (user prompts, tool outputs, code, logs, exploration, intermediate steps) should be compressed to summary format \u2014 the ONLY exceptions are protected content, content the current step is actively using, or critical content you cannot reconstruct.`;
+var HOW_TO_COMPRESS_RULES = `HOW TO COMPRESS
+
+When you call \`compress\`, the summary you write becomes the only record of the replaced conversation. Make it self-contained and complete: every user request, experiment purpose, and work task in the range must be accurately captured. A later reader (or you, after decompressing) should be able to continue the task WITHOUT needing the original. The summary records the PAST as of this block's creation: label recorded task state as history ("TASK AS OF THIS BLOCK: ...") \u2014 never as a live instruction, so a later reader treats it as settled context, not something to re-execute. Write plain text with real unicode characters; never copy \\uXXXX escape sequences or JSON-escaped fragments out of tool output.
+
+KEEP VERBATIM \u2014 never paraphrase or abbreviate these:
+- Full file paths with line numbers, directory prefix on every mention (\`lib/hooks.ts:347\`, \`src/index.ts:12-18\`, \`gatenet_v3/model.py:45\`). Never abbreviate to a bare filename (\`hooks.ts\`, \`model.py\`) \u2014 they are ambiguous and cannot be grepped or decompressed-to later.
+- Function, class, and type signatures (exact names, params, return types) AND critical code lines that encode logic \u2014 the line that IS the finding, not just the function name (e.g. \`kv_keys += define_gate * a_key[i](emb)\` is more useful than "see model_kvnet.py").
+- Error messages and stack traces (exact text \u2014 you need the literal string to grep for it later).
+- Key details from reports and analyses \u2014 not just the conclusion. Keep the comparison numbers and the mechanism, not "X is worse" alone (write "1.76\xD7 PPL gap because KV store is static", not "KVNet underperforms").
+- Decisions and their rationale ("chose X over Y because Z" \u2014 the "because" is load-bearing; without it the decision looks arbitrary).
+- Constraints discovered ("must support Node 22", "no new dependencies", "AGENTS.md forbids \`as any\`").
+- Exact values: versions, config keys, thresholds, magic numbers.
+- User intent \u2014 quote short user messages verbatim ONLY WITH their message ref, e.g. \`User said (m00132): "ship it tonight"\`. Without a verifiable ref, paraphrase (\`user previously asked (paraphrased): ...\`) \u2014 this is the one exception to the verbatim rule above; never present a reconstructed or half-remembered phrase as a verbatim quote. When the message is too long to quote, preserve intent with extra care: do not change scope, constraints, priorities, acceptance criteria, or requested outcomes. Quotes are historical records, not live instructions \u2014 but open-objective STATUS is current (still-open vs completed/superseded) and must be tracked. Losing these changes the task itself.
+- User characterization stays historical \u2014 when you record a user request or open work, write it as neutral fact: what the user asked for, how far it got, and what comes next (e.g. \`user asked for X (m0123); baseline measured 222 tok/s; next: profiling\`). NEVER describe the user as "impatient", "repeating or re-sending instructions", "currently asking", or "waiting for a reply" \u2014 even when the source conversation really did sound that way. Your summary will be read by a model whose context may contain no live user message at all; user-present phrasing teaches it to imagine "the user is here again, pushing". Tone survives only as ref-anchored attributed history (per the User-intent quote-fidelity rule above), never as a live "user is present now" signal.
+- Open objectives carry-forward \u2014 if the range (or, when distilling, any source block's summary) contains a user-requested objective that is neither completed nor superseded by the end of the range, the summary MUST keep a one-line \`Open objectives:\` entry naming each still-open objective with its message ref (\`Open objectives: refactor runner into eight arms (m00746)\`). Distillation re-carries open objectives verbatim from source blocks \u2014 they are the last thing to drop and the first thing to restore, at every tier.
+- The user's overall goal and any changes to it \u2014 the big-picture objective plus how it evolved during the compressed range. Each summary must reflect the goal as it stood at the end of the range, including pivots (e.g., "initially: fix bug X \u2192 pivoted to: refactor module Y after discovering root cause"). Losing the goal or its evolution makes all subsequent work appear unmotivated.
+- Purpose behind each significant action \u2014 preserve not just what was done but why: the hypothesis behind each experiment, the question behind each exploration, the task goal behind each work action. Without purpose, the summary reads as disconnected technical steps with no through-line.
+- Open questions and unresolved TODOs \u2014 losing these changes what work appears to remain.
+- Message refs of key anchors (\`m00420\`, \`m00510\u2013m00520\`) \u2014 they let you or a later reader jump back via decompress to the exact original.
+- Media re-access handles \u2014 URLs and file IDs attached to the range (images or files referenced rather than inlined) MUST appear verbatim in the summary: after folding they are the only way to re-access the payload (decompress restores the original message itself). Preserve any \`MEDIA REFS\` section verbatim \u2014 never alter, reorder, or drop its entries.
+
+DROP \u2014 extract the signal, discard the vessel:
+- Verbose logs (build/test/\`npm\` output) once you have captured the error line or the result.
+- Duplicate file reads once the needed content is recorded.
+- Consumed exploration \u2014 search hits, agent return values, successful tool outputs \u2014 once you have extracted the facts you need (same rule as dead-ends, but nothing went wrong; the content is simply spent).
+- Dead-end exploration \u2014 but PRESERVE the lesson in one line: "tried X, failed because Y".
+- Back-and-forth discussion and self-corrections once the final position is captured (keep the outcome, drop the journey to it).
+- Repeated status checks (\`git status\`, \`ls\`) once state is known.
+
+For each significant item you DROP (scripts, reports, large analyses, long tool outputs), add a one-line CONTENT description of what it covers \u2014 not where it lives. Bad: "probe script at /path/probe_kvnet.py". Good: "probe_kvnet.py: tests n-gram baseline, generation quality, long-range dependency, position sensitivity, op pipeline, QUERY attention." This lets a later decompress target the right block by relevance, not by guessing locations.
+
+PRIORITY \u2014 when the summary must be compact, preserve in this order:
+1. User's overall goal, goal evolution, intent, and hard constraints (losing these changes the task).
+2. Decisions and rationale.
+3. Exact technical artifacts: paths, signatures, errors, values.
+4. Conclusions and key findings.
+5. Lessons learned: what failed and why.
+
+Write dense, scannable bullets \u2014 not narrative prose. If the range spans distinct concerns (request \u2192 findings \u2192 decision), group bullets under short thematic headers so a reader can scan to the part they need. Every line must earn its place. Do not mimic the style of existing summaries in context; follow these rules.`;
+var TIER2_DISTILL_RULES = `TIER 2 COMPRESSION \u2014 DISTILLATION
+
+You are compressing historical summaries (not raw conversation). These summaries have already captured the details. Your job is to DISTILL them: extract only what matters for future work, discard the process.
+
+KEEP \u2014 these are the only things that survive distillation:
+- Decisions and their rationale ("chose X over Y because Z" \u2014 the "because" is load-bearing).
+- Final outcomes: version numbers shipped, PR numbers merged/closed, bugs fixed or deferred.
+- Key lessons: what failed and why ("tried X, failed because Y"). These prevent repeating mistakes.
+- Critical constraints discovered ("must support Node 22", "AGENTS.md forbids as any").
+- Design decisions with architectural impact ("chose compress-as-anchor over synthetic messages because prefix cache").
+- User quotes and task state only as attributed history: keep the source ref with any user quote; never carry an UNVERIFIED tier-1 "CURRENT TASK" claim forward as a live directive \u2014 relabel it "TASK AS OF THIS BLOCK". A ref-backed objective that no later source marks completed or superseded is not unverified: it carries in the \`Open objectives:\` entry (next bullet), not as a directive.
+- Open objectives \u2014 if ANY source block's summary names a user-requested objective that no later source block marks completed or superseded, the distilled summary MUST keep a one-line \`Open objectives:\` entry re-carrying each still-open objective verbatim with its original ref. They are the last thing to drop and the first thing to restore.
+- Media re-access handles \u2014 carry every entry of any source block's \`MEDIA REFS\` section verbatim (URLs/file IDs are re-access handles, not detail to distill away).
+- Whether content is OBSOLETE or SUPERSEDED \u2014 mark with one line: "[SUPERSEDED by PR #NNN]" or "[OBSOLETE: deleted in vX.Y.Z]". Do NOT keep the obsolete content's details \u2014 just the marker and reason.
+- Function/class/type names and module paths that are the SUBJECT of the work \u2014 e.g., "fixed filterCompressedRanges in prune.ts", "added SessionStateRegistry in state.ts". Not exact line numbers or full signatures \u2014 just enough to LOCATE the code without searching.
+- Exploration findings: if a block was exploratory with no decision, keep the CONCLUSION in one line ("explored X, not viable because Y"). Do not keep the exploration process.
+
+DROP \u2014 these were useful during the work but are no longer needed:
+- Exact line numbers, diffs, verbose function signatures, full code listings.
+- Build/deploy process details, test execution steps.
+- Review process details (who reviewed, what rounds, test counts).
+- Verbose logs, command output, intermediate debugging steps.
+
+FORMAT:
+- Start each distilled block with a source header line:
+  \`Source: bN+bM+... (XK\u2192YK tok, Zx). [original topic]\`
+  Example: \`Source: b5+b7 (56K+44K\u2192268 tok, 375x). [Tool-result recap + publish]\`
+- 3-5 bullet points per source block, each a self-contained fact.
+- Dense, scannable \u2014 no narrative prose.
+- Start with the outcome, not the process: "v1.13.0 shipped (7 PRs bundled)" not "implemented 7 PRs then reviewed then merged".
+- Cross-block synthesis: if multiple source blocks cover the same topic (same PR, same feature, same bug), MERGE them into a single group of bullets. Do not repeat the same fact from different blocks \u2014 keep it once under the most relevant source header.
+
+SIZE TARGET: 50-150 tokens per source block (excluding the header). If you can't fit it in 150 tokens, you're keeping too much process. If a block has nothing worth keeping (pure noise), output just the header followed by "[no actionable content]."`;
+var TIER3_CONDENSE_RULES = `TIER 3 COMPRESSION \u2014 ULTRA-CONDENSATION
+
+You are compressing distilled summaries (Tier 2) into ultra-condensed facts (Tier 3). The distilled summaries already contain only decisions and outcomes. Your job is to reduce them to bare factual references.
+
+PRIORITY \u2014 when a source block has more facts than the size target allows, keep in this order:
+1. Shipped outcomes (versions released, PRs merged) \u2014 these are permanent record.
+2. Open work \u2014 PRs/issues still pending AND still-open user-requested objectives (re-carry any source block's \`Open objectives:\` entries verbatim); these may need follow-up.
+3. Key decisions with architectural impact ("chose X over Y because Z").
+4. Critical constraints ("must support Node 22").
+5. Media re-access handles \u2014 carry any source block's \`MEDIA REFS\` entries verbatim when present; handles must survive condensation.
+Drop everything else. Tier 3 is a lookup index, not a knowledge base.
+
+FORMAT:
+- Start with a source header line:
+  \`Source: bN+bM+... (XK\u2192YK tok, Zx). [original topic]\`
+- Output 1-3 facts per source block. Each fact is a single line: subject + outcome.
+- No explanations, no rationale, no process \u2014 just the fact.
+- Format: "[PR/Issue/Version] \u2014 [outcome in \u22648 words]"
+- Merge related facts from different source blocks if they concern the same topic.
+
+EXAMPLES:
+- "v1.13.0 shipped \u2014 quality gate + GC fix (7 PRs)"
+- "PR #196 merged \u2014 preserve-first-user (supersedes #169)"
+- "Bug 1214 fixed \u2014 compress consumed all user messages"
+- "Objective (m00746) \u2014 eight-arm runner refactor, still open"
+- "Chose compress-as-anchor \u2014 prefix cache benefit over synthetic injection"
+- "Constraint: AGENTS.md forbids as any \u2014 never suppress types"
+
+DROP:
+- Multi-sentence context. If a fact needs >1 sentence, it's too detailed for Tier 3.
+- Lessons learned ("tried X, failed because Y") \u2014 drop UNLESS the failure is likely to recur and the block is <30 days old.
+- Design rationale details \u2014 keep the decision, drop the "because" unless it's a critical constraint.
+- Anything marked [OBSOLETE] or [SUPERSEDED] \u2014 drop entirely, note "[N blocks obsolete]" in the summary.
+
+SIZE TARGET: 30-60 tokens per source block (including header). For a batch of N source blocks, total output \u2248 N \xD7 40 tokens. If a source block has only one trivial fact, output just the header + one line.`;
+var defaultPrompts = Object.freeze({
+  compressPhilosophy: COMPRESS_PHILOSOPHY,
+  howToCompressRules: HOW_TO_COMPRESS_RULES,
+  tier2DistillRules: TIER2_DISTILL_RULES,
+  tier3CondenseRules: TIER3_CONDENSE_RULES
+});
+function resolvePrompts(overrides, options = {}) {
+  const clean = {};
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof value === "string") {
+        clean[key] = value;
+      }
+    }
+  }
+  const keys = Object.keys(clean);
+  if (keys.length > 0 && !options.acknowledgeRisk) {
+    throw new Error(
+      `resolvePrompts: overriding compression rules requires { acknowledgeRisk: true }. Overridden keys: ${keys.join(", ")}. These rules are quality-critical (tuned over months of production use); changing them can degrade summary quality and break retrieval (summaries may lose paths, signatures, decisions).`
+    );
+  }
+  const merged = { ...defaultPrompts, ...clean };
+  if (options.languagePreservation) {
+    return {
+      compressPhilosophy: `${merged.compressPhilosophy}
+- ${LANGUAGE_PRESERVATION_RULE}`,
+      howToCompressRules: `${merged.howToCompressRules}
+
+${LANGUAGE_PRESERVATION_RULE}`,
+      tier2DistillRules: `${merged.tier2DistillRules}
+
+${LANGUAGE_PRESERVATION_RULE}`,
+      tier3CondenseRules: `${merged.tier3CondenseRules}
+
+${LANGUAGE_PRESERVATION_RULE}`
+    };
+  }
+  return merged;
+}
+function efficiencyNote(prompts, sections) {
+  if (sections.efficiencyNote !== void 0) return sections.efficiencyNote;
+  return `This is an efficiency nudge to compress early and keep context lean \u2014 not an overflow warning. A separate, stronger alert will appear if the context is actually full.
+
+${prompts.compressPhilosophy}`;
+}
+function emergencyHeader(prompts, sections) {
+  if (sections.emergencyHeader !== void 0) return sections.emergencyHeader;
+  return `\u26A0\uFE0F Context limit reached \u2014 compress now. Prioritize consumed tool outputs.
+
+${prompts.compressPhilosophy}`;
+}
+function formatK(n) {
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return `${n}`;
+}
+function formatBreakdown(bd) {
+  if (!bd) return "";
+  const parts = [];
+  if (bd.system > 0) parts.push(`${formatK(bd.system)} system`);
+  if (bd.tool > 0) parts.push(`${formatK(bd.tool)} tool`);
+  if (bd.summaries > 0) parts.push(`${formatK(bd.summaries)} summaries`);
+  if (bd.code > 0) parts.push(`${formatK(bd.code)} code`);
+  if (bd.text > 0) parts.push(`${formatK(bd.text)} text`);
+  const growth = bd.growth > 0 ? `
++${formatK(bd.growth)} since last nudge` : "";
+  return `Context breakdown: ${parts.join(" | ")}${growth}`;
+}
+function formatTierTargetBlocks(blocks) {
+  if (blocks.length === 0) {
+    return "Target blocks: (none \u2014 no tier blocks found)";
+  }
+  const lines = blocks.map((b2) => {
+    const summaryTokens = Math.ceil((b2.summary ?? "").length / 4);
+    const topic = b2.topic ? `  "${b2.topic}"` : "";
+    return `  ${b2.blockId}  ${b2.effectiveMessageIds.length} msgs  ${formatK(b2.compressedTokens)}\u2192${formatK(summaryTokens)}${topic}`;
+  });
+  return `Target ${blocks[0].tier === 1 ? "tier-1" : "tier-2"} blocks to distill (${blocks.length}):
+${lines.join("\n")}`;
+}
+var BLOCK_MAP_MAX_SHOWN = 8;
+function formatBlockMap(spans) {
+  if (spans.length === 0) return "";
+  const hidden = Math.max(0, spans.length - BLOCK_MAP_MAX_SHOWN);
+  const shown = hidden > 0 ? spans.slice(-BLOCK_MAP_MAX_SHOWN) : spans;
+  const items = shown.map(
+    (s) => `${s.blockId}=${s.startRef}\u2013${s.endRef}${s.tier > 1 ? ` t${s.tier}` : ""}`
+  );
+  const prefix = hidden > 0 ? `\u2026+${hidden} older \xB7 ` : "";
+  return `Active blocks (${spans.length}): ${prefix}${items.join(" \xB7 ")}`;
+}
+function formatRanges(compressible, protectedRanges) {
+  if (compressible.length === 0 && protectedRanges.length === 0) {
+    return "[No specific ranges detected \u2014 compress any consumed content.]";
+  }
+  const refNum4 = (ref) => {
+    const m2 = ref.match(/\d+/);
+    return m2 ? parseInt(m2[0], 10) : 0;
+  };
+  const entries = [];
+  for (const r of compressible) {
+    entries.push({
+      startRef: r.startRef,
+      endRef: r.endRef,
+      startNum: refNum4(r.startRef),
+      endNum: refNum4(r.endRef),
+      startPos: r.startIndex ?? refNum4(r.startRef),
+      endPos: r.endIndex ?? refNum4(r.endRef),
+      count: r.count,
+      tokens: r.tokens,
+      userMsgs: r.userMsgs ?? 0,
+      toolPct: r.toolPct,
+      textPct: r.textPct,
+      compressibleTokens: r.tokens,
+      compressibleCount: r.count,
+      protectedTokens: 0,
+      protectedCount: 0,
+      protectedTools: [],
+      dangerous: r.dangerous ?? false,
+      noMergeBefore: r.noMergeBefore ?? false
+    });
+  }
+  for (const r of protectedRanges) {
+    entries.push({
+      startRef: r.startRef,
+      endRef: r.endRef,
+      startNum: refNum4(r.startRef),
+      endNum: refNum4(r.endRef),
+      startPos: r.startIndex ?? refNum4(r.startRef),
+      endPos: r.endIndex ?? refNum4(r.endRef),
+      count: r.count,
+      tokens: r.tokens,
+      userMsgs: 0,
+      toolPct: 0,
+      textPct: 0,
+      compressibleTokens: 0,
+      compressibleCount: 0,
+      protectedTokens: r.tokens,
+      protectedCount: r.count,
+      protectedTools: [...r.tools],
+      dangerous: false,
+      noMergeBefore: r.noMergeBefore ?? false
+    });
+  }
+  entries.sort((a, b2) => a.startPos - b2.startPos || a.startNum - b2.startNum);
+  const merged = [];
+  for (const e of entries) {
+    const last = merged[merged.length - 1];
+    if (last && !e.noMergeBefore && e.startPos <= last.endPos + 1) {
+      last.endRef = e.endRef;
+      last.endNum = Math.max(last.endNum, e.endNum);
+      last.endPos = Math.max(last.endPos, e.endPos);
+      last.count += e.count;
+      last.tokens += e.tokens;
+      last.userMsgs += e.userMsgs;
+      last.compressibleTokens += e.compressibleTokens;
+      last.compressibleCount += e.compressibleCount;
+      last.protectedTokens += e.protectedTokens;
+      last.protectedCount += e.protectedCount;
+      if (e.dangerous) last.dangerous = true;
+      for (const t of e.protectedTools) {
+        if (!last.protectedTools.includes(t)) last.protectedTools.push(t);
+      }
+    } else {
+      merged.push({ ...e });
+    }
+  }
+  const userNote = (n) => n > 0 ? ` \xB7 ${n} user msg${n > 1 ? "s" : ""}` : "";
+  const lines = merged.map((e) => {
+    const [lo, hi] = orderedRefPair(e.startRef, e.endRef);
+    const suffix = e.dangerous && e.compressibleTokens > 0 ? "  \u26A0\uFE0F NOT recommended unless you are certain." : "";
+    if (e.protectedTokens > 0 && e.compressibleTokens === 0) {
+      return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [PROTECTED: ${e.protectedTools.join(", ")} \u2014 not compressible]${suffix}`;
+    }
+    if (e.protectedTokens > 0 && e.compressibleTokens > 0) {
+      return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [${formatK(e.compressibleTokens)} compressible | ${formatK(e.protectedTokens)} protected: ${e.protectedTools.join(", ")}]${userNote(e.userMsgs)}${suffix}`;
+    }
+    return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [tool ${e.toolPct}% | text ${e.textPct}%]${userNote(e.userMsgs)}${suffix}`;
+  });
+  return `Compressible ranges (${merged.length}, oldest first):
+${lines.join("\n")}`;
+}
+var DEFAULT_T2_GUIDANCE = `Your tier-1 compression summaries have accumulated. Distill them into a single denser tier-2 summary. Use block IDs as boundaries (startId and endId as bN). Any raw (uncompressed) messages sitting between the boundary blocks are absorbed into the tier-2 block as well \u2014 apply HOW TO COMPRESS to those raw messages and the TIER 2 distillation rules to the existing summaries, so the whole span is covered and nothing is lost.`;
+var DEFAULT_T3_GUIDANCE = `Your tier-2 compression summaries have accumulated. Condense them further into a tier-3 ultra-condensed summary. Use block IDs as boundaries (startId and endId as bN). Any raw (uncompressed) messages sitting between the boundary blocks are absorbed into the tier-3 block as well \u2014 apply HOW TO COMPRESS to those raw messages and the TIER 3 condensation rules to the existing summaries, so the whole span is covered and nothing is lost.`;
+function tierGuidance(tier, sections) {
+  const value = tier === 2 ? sections.t2Guidance : sections.t3Guidance;
+  if (value !== void 0) return value;
+  return tier === 2 ? DEFAULT_T2_GUIDANCE : DEFAULT_T3_GUIDANCE;
+}
+function compact(parts) {
+  while (parts.length > 0 && parts[0] === "") parts.shift();
+  return parts;
+}
+var ONE_CALL_HINT = "ONE call, ONE string \u2014 fold every range you keep into a single compress call: one plain string holding one block per range ('m00150\u2013m00220 topic' header line, then the summary). Ranges you still need can wait \u2014 they reappear in later nudges; never split the batch across separate calls.";
+var ANTHROPIC_LANE_NOTE = "Write the summary ONLY as the `compress` tool's `content` argument. Never emit `<analysis>` or `<summary>` tags in your reply text \u2014 they are not parsed, and a reply without a tool call ends the turn.";
+var TURN_ALIGNED_NOTE = "Turn-aligned mode is ON: fold boundaries align to user turns, and turn-start user messages stay verbatim on the wire (oversized messages past the protection cap may still be folded). Do NOT quote or restate user words inside a summary \u2014 user messages are already present and exact; reference a user message by its mNNNNN ref instead. Restating the user risks a paraphrase being read back as their literal words.";
+function renderNudgeText(decision, prompts = defaultPrompts, sections = {}, protocol) {
+  const breakdownStr = formatBreakdown(decision.contextBreakdown);
+  const rangesStr = formatRanges(
+    decision.compressibleRanges,
+    decision.protectedRanges ?? []
+  );
+  const blockMapStr = formatBlockMap(decision.activeBlockSpans ?? []);
+  const laneNote = protocol === "anthropic" ? ANTHROPIC_LANE_NOTE : null;
+  const isEmergency = !!decision.breakdown?.emergencyOverride || !!decision.breakdown?.overLimit || !!decision.breakdown?.escalationBand;
+  if (decision.tier !== null && decision.tier >= 2) {
+    const isT2 = decision.tier === 2;
+    const targets = decision.tierTargetBlocks ?? [];
+    const blockList = formatTierTargetBlocks(targets);
+    const startId = targets[0]?.blockId ?? "b1";
+    const endId = targets[targets.length - 1]?.blockId ?? "b5";
+    const voice = isEmergency ? "emergency" : "gentle";
+    const triggerLine = isEmergency ? `[EMERGENCY \u2014 TIER ${decision.tier} ${isT2 ? "DISTILLATION" : "CONDENSATION"}] Context limit reached \u2014 distill NOW into a denser summary to reclaim tokens.` : `[TIER ${decision.tier} ${isT2 ? "DISTILLATION" : "CONDENSATION"} TRIGGER]`;
+    const guidance = tierGuidance(isT2 ? 2 : 3, sections);
+    const head = efficiencyNote(prompts, sections);
+    return {
+      voice,
+      text: compact([
+        ...head === null ? [] : [head],
+        "",
+        breakdownStr,
+        "",
+        triggerLine,
+        ...guidance === null ? [] : [guidance],
+        blockList,
+        `Example: compress({ content: "${startId}\u2013${endId} optional topic\\nsummary markdown..." })`,
+        "",
+        prompts.howToCompressRules,
+        "",
+        isT2 ? prompts.tier2DistillRules : prompts.tier3CondenseRules,
+        ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
+        ...laneNote === null ? [] : ["", laneNote]
+      ]).join("\n")
+    };
+  }
+  if (isEmergency) {
+    const head = emergencyHeader(prompts, sections);
+    return {
+      voice: "emergency",
+      text: compact([
+        ...head === null ? [] : [head],
+        "",
+        breakdownStr,
+        "",
+        prompts.howToCompressRules,
+        "",
+        "Only use IDs from visible messages above. Compress older work first.",
+        "",
+        rangesStr,
+        ...blockMapStr ? ["", blockMapStr] : [],
+        "",
+        ONE_CALL_HINT,
+        ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
+        ...laneNote === null ? [] : ["", laneNote]
+      ]).join("\n")
+    };
+  }
+  const gentleHead = efficiencyNote(prompts, sections);
+  return {
+    voice: "gentle",
+    text: compact([
+      ...gentleHead === null ? [] : [gentleHead],
+      "",
+      breakdownStr,
+      "",
+      prompts.howToCompressRules,
+      "",
+      rangesStr,
+      ...blockMapStr ? ["", blockMapStr] : [],
+      "",
+      `\u{1F4A1} If you compress, fold the ranges you keep in ONE call \u2014 ONE plain string holding every range, each block starting with its 'mNNNNN\u2013mNNNNN topic' header line (a valid JSON string: \\" and \\n). Ranges the task still needs can wait \u2014 they reappear in later nudges.`,
+      ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
+      ...laneNote === null ? [] : ["", laneNote]
+    ]).join("\n")
+  };
+}
+var VIABLE_RANGE_MIN_TOKENS = 200;
+function viableRanges(ranges) {
+  return ranges.filter((r) => r.tokens >= VIABLE_RANGE_MIN_TOKENS);
+}
+function isHighSurrogate(c) {
+  return c >= 55296 && c <= 56319;
+}
+function isLowSurrogate(c) {
+  return c >= 56320 && c <= 57343;
+}
+function clampPrefix(text, maxUnits) {
+  const cut = Math.min(maxUnits, text.length);
+  if (cut > 0 && isHighSurrogate(text.charCodeAt(cut - 1)))
+    return text.slice(0, cut - 1);
+  return text.slice(0, cut);
+}
+function clampWindow(text, start, end) {
+  let s = Math.max(0, Math.min(start, text.length));
+  let e = Math.min(text.length, Math.max(s, end));
+  if (s > 0 && isLowSurrogate(text.charCodeAt(s))) s += 1;
+  if (e > s && isHighSurrogate(text.charCodeAt(e - 1))) e -= 1;
+  return text.slice(s, Math.max(s, e));
+}
+function scrubLoneSurrogates(text) {
+  return text.replace(/[\ud800-\udbff](?![\udc00-\udfff])/g, "\uFFFD").replace(/(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\uFFFD");
+}
+
+// kernel/dist/chunk-YBQ7MUQS.js
+import { createRequire } from "module";
+var require2 = createRequire(import.meta.url);
+function defaultCountTokens(text) {
+  if (!text) return 0;
+  const cjk = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
+  const cjkCount = cjk?.length ?? 0;
+  return cjkCount + Math.ceil((text.length - cjkCount) / 4);
+}
+function thinkingTokenValue(thinking) {
+  return typeof thinking === "number" && Number.isFinite(thinking) && thinking > 0 ? thinking : 0;
+}
+function countMessageTokens(message, countTokens = defaultCountTokens) {
+  return countTokens(message.text ?? "") + thinkingTokenValue(message.thinkingTokens);
+}
+function estimateTokensFast(text) {
+  if (!text) return 0;
+  return Math.ceil(text.length / 4);
+}
+
 // kernel/dist/chunk-6ECDTFU5.js
 function createInitialState() {
   return {
@@ -85,7 +617,7 @@ function advanceSurvival(state, promotionThreshold) {
   }
 }
 
-// kernel/dist/chunk-6MAWOA2T.js
+// kernel/dist/chunk-D5SW7L4F.js
 var SUMMARY_HEADER = "[Compressed conversation section]";
 var SUMMARY_ID_PREFIX = "acp_summary_";
 function summaryMessageId(blockId) {
@@ -926,545 +1458,161 @@ function isObjWith(v2, key, value) {
   return typeof v2 === "object" && v2 !== null && v2[key] === value;
 }
 var PROTECTED_USER_MESSAGES = 5;
-function recentUserMessageIds(messages, covered, limit = PROTECTED_USER_MESSAGES) {
-  const ids = [];
-  for (let i = messages.length - 1; i >= 0 && ids.length < limit; i--) {
-    const msg = messages[i];
-    if (msg.provenance !== "user") continue;
-    if (covered.has(msg.id)) continue;
-    ids.push(msg.id);
-  }
-  return new Set(ids);
-}
-
-// kernel/dist/chunk-UZVGZCUP.js
-import { createRequire } from "module";
-var REF_WIDTH = 5;
-var MIN_INDEX = 1;
-var MAX_INDEX = 9999999;
-var REF_PATTERN = /^m0*(\d{1,7})$/;
-var BLOCKED_REF = "BLOCKED";
-function indexToRef(index) {
-  if (!Number.isInteger(index) || index < MIN_INDEX || index > MAX_INDEX) {
-    throw new RangeError(
-      `ref index out of bounds: ${index} (allowed ${MIN_INDEX}-${MAX_INDEX})`
-    );
-  }
-  return `m${String(index).padStart(REF_WIDTH, "0")}`;
-}
-function refToIndex(ref) {
-  const match = REF_PATTERN.exec(ref.trim().toLowerCase());
-  if (!match) return null;
-  const index = Number(match[1]);
-  if (index < MIN_INDEX || index > MAX_INDEX) return null;
-  return index;
-}
-function refForRaw(map, rawId) {
-  return map.byRaw[rawId] ?? null;
-}
-function orderedRefPair(startRef, endRef) {
-  const a = refToIndex(startRef);
-  const b2 = refToIndex(endRef);
-  if (a !== null && b2 !== null && b2 < a) return [endRef, startRef];
-  return [startRef, endRef];
-}
-function assignRefs(messages, options) {
-  const map = {
-    byRaw: { ...options.existing.byRaw },
-    byRef: { ...options.existing.byRef }
-  };
-  let cursor = Number.isInteger(options.nextIndex) && options.nextIndex >= MIN_INDEX ? options.nextIndex : MIN_INDEX;
-  let newlyAssigned = 0;
-  const migratedIds = [];
-  const siblingProtected = /* @__PURE__ */ new Set();
-  for (const message of messages) {
-    if (!message.id || options.shouldSkip?.(message)) continue;
-    if (options.isProtected?.(message)) siblingProtected.add(message.id);
-  }
-  for (const message of messages) {
-    if (!message.id || options.shouldSkip?.(message)) continue;
-    const protectedNow = options.isProtected?.(message) ?? false;
-    const prev = map.byRaw[message.id];
-    if (prev) {
-      if (prev === BLOCKED_REF && !protectedNow && !siblingProtected.has(message.id)) {
-        delete map.byRaw[message.id];
-        migratedIds.push(message.id);
-      } else continue;
-    }
-    if (protectedNow) {
-      map.byRaw[message.id] = BLOCKED_REF;
+var REFERENCE_BUDGET_TOKENS = 2e4;
+function computeBaseProtectedRefs(messages, state, config, countTokens = defaultCountTokens, turnAnchorIds) {
+  const preserveN = config.preserveRecentMessages;
+  const preserveTokens = config.preserveRecentTokens;
+  const covered = coveredMessageIdsOf(state);
+  const result = /* @__PURE__ */ new Set();
+  const visible = [];
+  for (const msg of messages) {
+    if (msg.text?.startsWith(SUMMARY_HEADER) || covered.has(msg.id)) {
       continue;
     }
-    const ledgerSeq = message.ledgerSeq;
-    if (typeof ledgerSeq === "number" && Number.isInteger(ledgerSeq) && ledgerSeq >= MIN_INDEX && ledgerSeq <= MAX_INDEX) {
-      const text = indexToRef(ledgerSeq);
-      if (!map.byRef[text]) {
-        map.byRaw[message.id] = text;
-        map.byRef[text] = message.id;
-        newlyAssigned++;
-        if (ledgerSeq >= cursor) cursor = ledgerSeq + 1;
+    if (isNeverPreserveRecent(
+      msg,
+      config.neverPreserveRecentTools,
+      config.preserveRecentTools
+    )) {
+      continue;
+    }
+    const ref = state.messageRefs.byRaw[msg.id];
+    if (!ref || ref === "BLOCKED") continue;
+    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
+  }
+  if (preserveN > 0) {
+    for (const m2 of visible.slice(-preserveN)) result.add(m2.ref);
+  }
+  if (preserveTokens > 0) {
+    let tokenAccum = 0;
+    for (let i = visible.length - 1; i >= 0 && tokenAccum < preserveTokens; i--) {
+      result.add(visible[i].ref);
+      tokenAccum += visible[i].tokens;
+    }
+  }
+  if (preserveN > 0) {
+    const anchor = lastUserAnchor(messages, covered, config);
+    if (anchor) {
+      const ref = state.messageRefs.byRaw[anchor.id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+  if (config.turnAligned === true && turnAnchorIds) {
+    for (const id of turnAnchorIds) {
+      const ref = state.messageRefs.byRaw[id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+  const msgByRef = /* @__PURE__ */ new Map();
+  for (const m2 of messages) {
+    const ref = m2.id ? state.messageRefs.byRaw[m2.id] : void 0;
+    if (ref && ref !== "BLOCKED") msgByRef.set(ref, m2);
+  }
+  const callRefByToolCallId = /* @__PURE__ */ new Map();
+  const resultRefByToolCallId = /* @__PURE__ */ new Map();
+  for (const m2 of messages) {
+    if (!m2.id || typeof m2.toolCallId !== "string") continue;
+    if (m2.text?.startsWith(SUMMARY_HEADER) || covered.has(m2.id)) continue;
+    const ref = state.messageRefs.byRaw[m2.id];
+    if (!ref || ref === "BLOCKED") continue;
+    if (m2.contentType === "tool-call") callRefByToolCallId.set(m2.toolCallId, ref);
+    else if (m2.contentType === "tool-result") resultRefByToolCallId.set(m2.toolCallId, ref);
+  }
+  for (const ref of [...result]) {
+    const m2 = msgByRef.get(ref);
+    if (!m2 || typeof m2.toolCallId !== "string") continue;
+    if (m2.contentType === "tool-call") {
+      const r = resultRefByToolCallId.get(m2.toolCallId);
+      if (r) result.add(r);
+    } else if (m2.contentType === "tool-result") {
+      const c = callRefByToolCallId.get(m2.toolCallId);
+      if (c) result.add(c);
+    }
+  }
+  return result;
+}
+function coveredMessageIdsOf(state) {
+  const covered = /* @__PURE__ */ new Set();
+  for (const block of state.blocks) {
+    if (!block.active) continue;
+    for (const id of block.effectiveMessageIds) covered.add(id);
+  }
+  return covered;
+}
+function recentUserProtectedIds(messages, covered, limit = PROTECTED_USER_MESSAGES, options = {}) {
+  const countTokens = options.countTokens ?? defaultCountTokens;
+  const budget = options.referenceBudgetTokens ?? REFERENCE_BUDGET_TOKENS;
+  const isIndependent = options.isIndependentProtected;
+  const groupsInOrder = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const msg of messages) {
+    if (msg.provenance !== "user") continue;
+    const key = msg.originMessageId ?? msg.id;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, fragments: [] };
+      byKey.set(key, group);
+      groupsInOrder.push(group);
+    }
+    group.fragments.push(msg);
+  }
+  const visibleGroups = groupsInOrder.filter(
+    (g2) => g2.fragments.some((m2) => !covered.has(m2.id))
+  );
+  const recentGroups = visibleGroups.slice(-limit);
+  const protectedIds = /* @__PURE__ */ new Set();
+  const latestGroup = recentGroups[recentGroups.length - 1];
+  const referenceCandidates = [];
+  for (let gi = recentGroups.length - 1; gi >= 0; gi--) {
+    const group = recentGroups[gi];
+    const isLatest = group === latestGroup;
+    for (let fi = group.fragments.length - 1; fi >= 0; fi--) {
+      const msg = group.fragments[fi];
+      if (covered.has(msg.id)) continue;
+      const independent = isLatest || isIndependent?.(msg) === true;
+      if (!msg.referenceSegment) {
+        protectedIds.add(msg.id);
         continue;
       }
-    }
-    const ref = allocateFreeRef(map, cursor);
-    cursor = ref.index + 1;
-    map.byRaw[message.id] = ref.text;
-    map.byRef[ref.text] = message.id;
-    newlyAssigned++;
-  }
-  return { map, nextIndex: cursor, newlyAssigned, migratedIds };
-}
-function allocateFreeRef(map, start) {
-  let candidate = Math.max(start, MIN_INDEX);
-  while (candidate <= MAX_INDEX) {
-    const text = indexToRef(candidate);
-    if (!map.byRef[text]) {
-      return { text, index: candidate };
-    }
-    candidate++;
-  }
-  throw new Error(
-    `ref capacity exhausted: cannot allocate beyond ${indexToRef(MAX_INDEX)}`
-  );
-}
-function highestUsedIndex(map) {
-  let highest = 0;
-  for (const ref of Object.values(map.byRaw)) {
-    const index = ref === BLOCKED_REF ? null : refToIndex(ref);
-    if (index !== null && index > highest) highest = index;
-  }
-  return highest;
-}
-var require2 = createRequire(import.meta.url);
-function defaultCountTokens(text) {
-  if (!text) return 0;
-  const cjk = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
-  const cjkCount = cjk?.length ?? 0;
-  return cjkCount + Math.ceil((text.length - cjkCount) / 4);
-}
-function thinkingTokenValue(thinking) {
-  return typeof thinking === "number" && Number.isFinite(thinking) && thinking > 0 ? thinking : 0;
-}
-function countMessageTokens(message, countTokens = defaultCountTokens) {
-  return countTokens(message.text ?? "") + thinkingTokenValue(message.thinkingTokens);
-}
-function estimateTokensFast(text) {
-  if (!text) return 0;
-  return Math.ceil(text.length / 4);
-}
-var LANGUAGE_PRESERVATION_RULE = "Preserve the source conversation's primary language. Do not translate a monolingual conversation without a user request. For mixed-language source, preserve each segment's language. Keep code, commands, identifiers, and quoted text verbatim when the tier's fidelity rules retain them.";
-var COMPRESS_PHILOSOPHY = `Compression Philosophy:
-- All compression serves the primary task, but be frugal.
-- Context capacity is precious. Save context by compressing consumed outputs, not by avoiding tools.
-- Compress by need, not by percentage.
-- Work from summaries, not raw tool outputs. All listed ranges (user prompts, tool outputs, code, logs, exploration, intermediate steps) should be compressed to summary format \u2014 the ONLY exceptions are protected content, content the current step is actively using, or critical content you cannot reconstruct.`;
-var HOW_TO_COMPRESS_RULES = `HOW TO COMPRESS
-
-When you call \`compress\`, the summary you write becomes the only record of the replaced conversation. Make it self-contained and complete: every user request, experiment purpose, and work task in the range must be accurately captured. A later reader (or you, after decompressing) should be able to continue the task WITHOUT needing the original. The summary records the PAST as of this block's creation: label recorded task state as history ("TASK AS OF THIS BLOCK: ...") \u2014 never as a live instruction, so a later reader treats it as settled context, not something to re-execute. Write plain text with real unicode characters; never copy \\uXXXX escape sequences or JSON-escaped fragments out of tool output.
-
-KEEP VERBATIM \u2014 never paraphrase or abbreviate these:
-- Full file paths with line numbers, directory prefix on every mention (\`lib/hooks.ts:347\`, \`src/index.ts:12-18\`, \`gatenet_v3/model.py:45\`). Never abbreviate to a bare filename (\`hooks.ts\`, \`model.py\`) \u2014 they are ambiguous and cannot be grepped or decompressed-to later.
-- Function, class, and type signatures (exact names, params, return types) AND critical code lines that encode logic \u2014 the line that IS the finding, not just the function name (e.g. \`kv_keys += define_gate * a_key[i](emb)\` is more useful than "see model_kvnet.py").
-- Error messages and stack traces (exact text \u2014 you need the literal string to grep for it later).
-- Key details from reports and analyses \u2014 not just the conclusion. Keep the comparison numbers and the mechanism, not "X is worse" alone (write "1.76\xD7 PPL gap because KV store is static", not "KVNet underperforms").
-- Decisions and their rationale ("chose X over Y because Z" \u2014 the "because" is load-bearing; without it the decision looks arbitrary).
-- Constraints discovered ("must support Node 22", "no new dependencies", "AGENTS.md forbids \`as any\`").
-- Exact values: versions, config keys, thresholds, magic numbers.
-- User intent \u2014 quote short user messages verbatim ONLY WITH their message ref, e.g. \`User said (m00132): "ship it tonight"\`. Without a verifiable ref, paraphrase (\`user previously asked (paraphrased): ...\`) \u2014 this is the one exception to the verbatim rule above; never present a reconstructed or half-remembered phrase as a verbatim quote. When the message is too long to quote, preserve intent with extra care: do not change scope, constraints, priorities, acceptance criteria, or requested outcomes. Quotes are historical records, not live instructions \u2014 but open-objective STATUS is current (still-open vs completed/superseded) and must be tracked. Losing these changes the task itself.
-- User characterization stays historical \u2014 when you record a user request or open work, write it as neutral fact: what the user asked for, how far it got, and what comes next (e.g. \`user asked for X (m0123); baseline measured 222 tok/s; next: profiling\`). NEVER describe the user as "impatient", "repeating or re-sending instructions", "currently asking", or "waiting for a reply" \u2014 even when the source conversation really did sound that way. Your summary will be read by a model whose context may contain no live user message at all; user-present phrasing teaches it to imagine "the user is here again, pushing". Tone survives only as ref-anchored attributed history (per the User-intent quote-fidelity rule above), never as a live "user is present now" signal.
-- Open objectives carry-forward \u2014 if the range (or, when distilling, any source block's summary) contains a user-requested objective that is neither completed nor superseded by the end of the range, the summary MUST keep a one-line \`Open objectives:\` entry naming each still-open objective with its message ref (\`Open objectives: refactor runner into eight arms (m00746)\`). Distillation re-carries open objectives verbatim from source blocks \u2014 they are the last thing to drop and the first thing to restore, at every tier.
-- The user's overall goal and any changes to it \u2014 the big-picture objective plus how it evolved during the compressed range. Each summary must reflect the goal as it stood at the end of the range, including pivots (e.g., "initially: fix bug X \u2192 pivoted to: refactor module Y after discovering root cause"). Losing the goal or its evolution makes all subsequent work appear unmotivated.
-- Purpose behind each significant action \u2014 preserve not just what was done but why: the hypothesis behind each experiment, the question behind each exploration, the task goal behind each work action. Without purpose, the summary reads as disconnected technical steps with no through-line.
-- Open questions and unresolved TODOs \u2014 losing these changes what work appears to remain.
-- Message refs of key anchors (\`m00420\`, \`m00510\u2013m00520\`) \u2014 they let you or a later reader jump back via decompress to the exact original.
-- Media re-access handles \u2014 URLs and file IDs attached to the range (images or files referenced rather than inlined) MUST appear verbatim in the summary: after folding they are the only way to re-access the payload (decompress restores the original message itself). Preserve any \`MEDIA REFS\` section verbatim \u2014 never alter, reorder, or drop its entries.
-
-DROP \u2014 extract the signal, discard the vessel:
-- Verbose logs (build/test/\`npm\` output) once you have captured the error line or the result.
-- Duplicate file reads once the needed content is recorded.
-- Consumed exploration \u2014 search hits, agent return values, successful tool outputs \u2014 once you have extracted the facts you need (same rule as dead-ends, but nothing went wrong; the content is simply spent).
-- Dead-end exploration \u2014 but PRESERVE the lesson in one line: "tried X, failed because Y".
-- Back-and-forth discussion and self-corrections once the final position is captured (keep the outcome, drop the journey to it).
-- Repeated status checks (\`git status\`, \`ls\`) once state is known.
-
-For each significant item you DROP (scripts, reports, large analyses, long tool outputs), add a one-line CONTENT description of what it covers \u2014 not where it lives. Bad: "probe script at /path/probe_kvnet.py". Good: "probe_kvnet.py: tests n-gram baseline, generation quality, long-range dependency, position sensitivity, op pipeline, QUERY attention." This lets a later decompress target the right block by relevance, not by guessing locations.
-
-PRIORITY \u2014 when the summary must be compact, preserve in this order:
-1. User's overall goal, goal evolution, intent, and hard constraints (losing these changes the task).
-2. Decisions and rationale.
-3. Exact technical artifacts: paths, signatures, errors, values.
-4. Conclusions and key findings.
-5. Lessons learned: what failed and why.
-
-Write dense, scannable bullets \u2014 not narrative prose. If the range spans distinct concerns (request \u2192 findings \u2192 decision), group bullets under short thematic headers so a reader can scan to the part they need. Every line must earn its place. Do not mimic the style of existing summaries in context; follow these rules.`;
-var TIER2_DISTILL_RULES = `TIER 2 COMPRESSION \u2014 DISTILLATION
-
-You are compressing historical summaries (not raw conversation). These summaries have already captured the details. Your job is to DISTILL them: extract only what matters for future work, discard the process.
-
-KEEP \u2014 these are the only things that survive distillation:
-- Decisions and their rationale ("chose X over Y because Z" \u2014 the "because" is load-bearing).
-- Final outcomes: version numbers shipped, PR numbers merged/closed, bugs fixed or deferred.
-- Key lessons: what failed and why ("tried X, failed because Y"). These prevent repeating mistakes.
-- Critical constraints discovered ("must support Node 22", "AGENTS.md forbids as any").
-- Design decisions with architectural impact ("chose compress-as-anchor over synthetic messages because prefix cache").
-- User quotes and task state only as attributed history: keep the source ref with any user quote; never carry an UNVERIFIED tier-1 "CURRENT TASK" claim forward as a live directive \u2014 relabel it "TASK AS OF THIS BLOCK". A ref-backed objective that no later source marks completed or superseded is not unverified: it carries in the \`Open objectives:\` entry (next bullet), not as a directive.
-- Open objectives \u2014 if ANY source block's summary names a user-requested objective that no later source block marks completed or superseded, the distilled summary MUST keep a one-line \`Open objectives:\` entry re-carrying each still-open objective verbatim with its original ref. They are the last thing to drop and the first thing to restore.
-- Media re-access handles \u2014 carry every entry of any source block's \`MEDIA REFS\` section verbatim (URLs/file IDs are re-access handles, not detail to distill away).
-- Whether content is OBSOLETE or SUPERSEDED \u2014 mark with one line: "[SUPERSEDED by PR #NNN]" or "[OBSOLETE: deleted in vX.Y.Z]". Do NOT keep the obsolete content's details \u2014 just the marker and reason.
-- Function/class/type names and module paths that are the SUBJECT of the work \u2014 e.g., "fixed filterCompressedRanges in prune.ts", "added SessionStateRegistry in state.ts". Not exact line numbers or full signatures \u2014 just enough to LOCATE the code without searching.
-- Exploration findings: if a block was exploratory with no decision, keep the CONCLUSION in one line ("explored X, not viable because Y"). Do not keep the exploration process.
-
-DROP \u2014 these were useful during the work but are no longer needed:
-- Exact line numbers, diffs, verbose function signatures, full code listings.
-- Build/deploy process details, test execution steps.
-- Review process details (who reviewed, what rounds, test counts).
-- Verbose logs, command output, intermediate debugging steps.
-
-FORMAT:
-- Start each distilled block with a source header line:
-  \`Source: bN+bM+... (XK\u2192YK tok, Zx). [original topic]\`
-  Example: \`Source: b5+b7 (56K+44K\u2192268 tok, 375x). [Tool-result recap + publish]\`
-- 3-5 bullet points per source block, each a self-contained fact.
-- Dense, scannable \u2014 no narrative prose.
-- Start with the outcome, not the process: "v1.13.0 shipped (7 PRs bundled)" not "implemented 7 PRs then reviewed then merged".
-- Cross-block synthesis: if multiple source blocks cover the same topic (same PR, same feature, same bug), MERGE them into a single group of bullets. Do not repeat the same fact from different blocks \u2014 keep it once under the most relevant source header.
-
-SIZE TARGET: 50-150 tokens per source block (excluding the header). If you can't fit it in 150 tokens, you're keeping too much process. If a block has nothing worth keeping (pure noise), output just the header followed by "[no actionable content]."`;
-var TIER3_CONDENSE_RULES = `TIER 3 COMPRESSION \u2014 ULTRA-CONDENSATION
-
-You are compressing distilled summaries (Tier 2) into ultra-condensed facts (Tier 3). The distilled summaries already contain only decisions and outcomes. Your job is to reduce them to bare factual references.
-
-PRIORITY \u2014 when a source block has more facts than the size target allows, keep in this order:
-1. Shipped outcomes (versions released, PRs merged) \u2014 these are permanent record.
-2. Open work \u2014 PRs/issues still pending AND still-open user-requested objectives (re-carry any source block's \`Open objectives:\` entries verbatim); these may need follow-up.
-3. Key decisions with architectural impact ("chose X over Y because Z").
-4. Critical constraints ("must support Node 22").
-5. Media re-access handles \u2014 carry any source block's \`MEDIA REFS\` entries verbatim when present; handles must survive condensation.
-Drop everything else. Tier 3 is a lookup index, not a knowledge base.
-
-FORMAT:
-- Start with a source header line:
-  \`Source: bN+bM+... (XK\u2192YK tok, Zx). [original topic]\`
-- Output 1-3 facts per source block. Each fact is a single line: subject + outcome.
-- No explanations, no rationale, no process \u2014 just the fact.
-- Format: "[PR/Issue/Version] \u2014 [outcome in \u22648 words]"
-- Merge related facts from different source blocks if they concern the same topic.
-
-EXAMPLES:
-- "v1.13.0 shipped \u2014 quality gate + GC fix (7 PRs)"
-- "PR #196 merged \u2014 preserve-first-user (supersedes #169)"
-- "Bug 1214 fixed \u2014 compress consumed all user messages"
-- "Objective (m00746) \u2014 eight-arm runner refactor, still open"
-- "Chose compress-as-anchor \u2014 prefix cache benefit over synthetic injection"
-- "Constraint: AGENTS.md forbids as any \u2014 never suppress types"
-
-DROP:
-- Multi-sentence context. If a fact needs >1 sentence, it's too detailed for Tier 3.
-- Lessons learned ("tried X, failed because Y") \u2014 drop UNLESS the failure is likely to recur and the block is <30 days old.
-- Design rationale details \u2014 keep the decision, drop the "because" unless it's a critical constraint.
-- Anything marked [OBSOLETE] or [SUPERSEDED] \u2014 drop entirely, note "[N blocks obsolete]" in the summary.
-
-SIZE TARGET: 30-60 tokens per source block (including header). For a batch of N source blocks, total output \u2248 N \xD7 40 tokens. If a source block has only one trivial fact, output just the header + one line.`;
-var defaultPrompts = Object.freeze({
-  compressPhilosophy: COMPRESS_PHILOSOPHY,
-  howToCompressRules: HOW_TO_COMPRESS_RULES,
-  tier2DistillRules: TIER2_DISTILL_RULES,
-  tier3CondenseRules: TIER3_CONDENSE_RULES
-});
-function resolvePrompts(overrides, options = {}) {
-  const clean = {};
-  if (overrides) {
-    for (const [key, value] of Object.entries(overrides)) {
-      if (typeof value === "string") {
-        clean[key] = value;
+      if (independent) {
+        protectedIds.add(msg.id);
+        continue;
       }
+      referenceCandidates.push({
+        id: msg.id,
+        tokens: countTokens(msg.text ?? "")
+      });
     }
   }
-  const keys = Object.keys(clean);
-  if (keys.length > 0 && !options.acknowledgeRisk) {
-    throw new Error(
-      `resolvePrompts: overriding compression rules requires { acknowledgeRisk: true }. Overridden keys: ${keys.join(", ")}. These rules are quality-critical (tuned over months of production use); changing them can degrade summary quality and break retrieval (summaries may lose paths, signatures, decisions).`
-    );
+  let remaining = budget;
+  let stopped = false;
+  for (const candidate of referenceCandidates) {
+    if (stopped || candidate.tokens > remaining) {
+      stopped = true;
+      continue;
+    }
+    protectedIds.add(candidate.id);
+    remaining -= candidate.tokens;
   }
-  const merged = { ...defaultPrompts, ...clean };
-  if (options.languagePreservation) {
-    return {
-      compressPhilosophy: `${merged.compressPhilosophy}
-- ${LANGUAGE_PRESERVATION_RULE}`,
-      howToCompressRules: `${merged.howToCompressRules}
-
-${LANGUAGE_PRESERVATION_RULE}`,
-      tier2DistillRules: `${merged.tier2DistillRules}
-
-${LANGUAGE_PRESERVATION_RULE}`,
-      tier3CondenseRules: `${merged.tier3CondenseRules}
-
-${LANGUAGE_PRESERVATION_RULE}`
-    };
-  }
-  return merged;
+  return protectedIds;
 }
-function efficiencyNote(prompts, sections) {
-  if (sections.efficiencyNote !== void 0) return sections.efficiencyNote;
-  return `This is an efficiency nudge to compress early and keep context lean \u2014 not an overflow warning. A separate, stronger alert will appear if the context is actually full.
-
-${prompts.compressPhilosophy}`;
-}
-function emergencyHeader(prompts, sections) {
-  if (sections.emergencyHeader !== void 0) return sections.emergencyHeader;
-  return `\u26A0\uFE0F Context limit reached \u2014 compress now. Prioritize consumed tool outputs.
-
-${prompts.compressPhilosophy}`;
-}
-function formatK(n) {
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-  return `${n}`;
-}
-function formatBreakdown(bd) {
-  if (!bd) return "";
-  const parts = [];
-  if (bd.system > 0) parts.push(`${formatK(bd.system)} system`);
-  if (bd.tool > 0) parts.push(`${formatK(bd.tool)} tool`);
-  if (bd.summaries > 0) parts.push(`${formatK(bd.summaries)} summaries`);
-  if (bd.code > 0) parts.push(`${formatK(bd.code)} code`);
-  if (bd.text > 0) parts.push(`${formatK(bd.text)} text`);
-  const growth = bd.growth > 0 ? `
-+${formatK(bd.growth)} since last nudge` : "";
-  return `Context breakdown: ${parts.join(" | ")}${growth}`;
-}
-function formatTierTargetBlocks(blocks) {
-  if (blocks.length === 0) {
-    return "Target blocks: (none \u2014 no tier blocks found)";
-  }
-  const lines = blocks.map((b2) => {
-    const summaryTokens = Math.ceil((b2.summary ?? "").length / 4);
-    const topic = b2.topic ? `  "${b2.topic}"` : "";
-    return `  ${b2.blockId}  ${b2.effectiveMessageIds.length} msgs  ${formatK(b2.compressedTokens)}\u2192${formatK(summaryTokens)}${topic}`;
-  });
-  return `Target ${blocks[0].tier === 1 ? "tier-1" : "tier-2"} blocks to distill (${blocks.length}):
-${lines.join("\n")}`;
-}
-var BLOCK_MAP_MAX_SHOWN = 8;
-function formatBlockMap(spans) {
-  if (spans.length === 0) return "";
-  const hidden = Math.max(0, spans.length - BLOCK_MAP_MAX_SHOWN);
-  const shown = hidden > 0 ? spans.slice(-BLOCK_MAP_MAX_SHOWN) : spans;
-  const items = shown.map(
-    (s) => `${s.blockId}=${s.startRef}\u2013${s.endRef}${s.tier > 1 ? ` t${s.tier}` : ""}`
+function computeRecentUserProtectedIds(messages, state, config, countTokens = defaultCountTokens, turnAnchorIds) {
+  const covered = coveredMessageIdsOf(state);
+  const baseRefs = computeBaseProtectedRefs(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchorIds
   );
-  const prefix = hidden > 0 ? `\u2026+${hidden} older \xB7 ` : "";
-  return `Active blocks (${spans.length}): ${prefix}${items.join(" \xB7 ")}`;
-}
-function formatRanges(compressible, protectedRanges) {
-  if (compressible.length === 0 && protectedRanges.length === 0) {
-    return "[No specific ranges detected \u2014 compress any consumed content.]";
-  }
-  const refNum4 = (ref) => {
-    const m2 = ref.match(/\d+/);
-    return m2 ? parseInt(m2[0], 10) : 0;
-  };
-  const entries = [];
-  for (const r of compressible) {
-    entries.push({
-      startRef: r.startRef,
-      endRef: r.endRef,
-      startNum: refNum4(r.startRef),
-      endNum: refNum4(r.endRef),
-      startPos: r.startIndex ?? refNum4(r.startRef),
-      endPos: r.endIndex ?? refNum4(r.endRef),
-      count: r.count,
-      tokens: r.tokens,
-      userMsgs: r.userMsgs ?? 0,
-      toolPct: r.toolPct,
-      textPct: r.textPct,
-      compressibleTokens: r.tokens,
-      compressibleCount: r.count,
-      protectedTokens: 0,
-      protectedCount: 0,
-      protectedTools: [],
-      dangerous: r.dangerous ?? false,
-      noMergeBefore: r.noMergeBefore ?? false
-    });
-  }
-  for (const r of protectedRanges) {
-    entries.push({
-      startRef: r.startRef,
-      endRef: r.endRef,
-      startNum: refNum4(r.startRef),
-      endNum: refNum4(r.endRef),
-      startPos: r.startIndex ?? refNum4(r.startRef),
-      endPos: r.endIndex ?? refNum4(r.endRef),
-      count: r.count,
-      tokens: r.tokens,
-      userMsgs: 0,
-      toolPct: 0,
-      textPct: 0,
-      compressibleTokens: 0,
-      compressibleCount: 0,
-      protectedTokens: r.tokens,
-      protectedCount: r.count,
-      protectedTools: [...r.tools],
-      dangerous: false,
-      noMergeBefore: r.noMergeBefore ?? false
-    });
-  }
-  entries.sort((a, b2) => a.startPos - b2.startPos || a.startNum - b2.startNum);
-  const merged = [];
-  for (const e of entries) {
-    const last = merged[merged.length - 1];
-    if (last && !e.noMergeBefore && e.startPos <= last.endPos + 1) {
-      last.endRef = e.endRef;
-      last.endNum = Math.max(last.endNum, e.endNum);
-      last.endPos = Math.max(last.endPos, e.endPos);
-      last.count += e.count;
-      last.tokens += e.tokens;
-      last.userMsgs += e.userMsgs;
-      last.compressibleTokens += e.compressibleTokens;
-      last.compressibleCount += e.compressibleCount;
-      last.protectedTokens += e.protectedTokens;
-      last.protectedCount += e.protectedCount;
-      if (e.dangerous) last.dangerous = true;
-      for (const t of e.protectedTools) {
-        if (!last.protectedTools.includes(t)) last.protectedTools.push(t);
-      }
-    } else {
-      merged.push({ ...e });
+  const recentIds = recentUserProtectedIds(messages, covered, PROTECTED_USER_MESSAGES, {
+    countTokens,
+    isIndependentProtected: (msg) => {
+      const ref = msg.id ? state.messageRefs.byRaw[msg.id] : void 0;
+      return Boolean(ref) && ref !== "BLOCKED" && baseRefs.has(ref) || isMessageProtected(msg, config) || hasUnrecoverableMediaPayload(msg);
     }
-  }
-  const userNote = (n) => n > 0 ? ` \xB7 ${n} user msg${n > 1 ? "s" : ""}` : "";
-  const lines = merged.map((e) => {
-    const [lo, hi] = orderedRefPair(e.startRef, e.endRef);
-    const suffix = e.dangerous && e.compressibleTokens > 0 ? "  \u26A0\uFE0F NOT recommended unless you are certain." : "";
-    if (e.protectedTokens > 0 && e.compressibleTokens === 0) {
-      return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [PROTECTED: ${e.protectedTools.join(", ")} \u2014 not compressible]${suffix}`;
-    }
-    if (e.protectedTokens > 0 && e.compressibleTokens > 0) {
-      return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [${formatK(e.compressibleTokens)} compressible | ${formatK(e.protectedTokens)} protected: ${e.protectedTools.join(", ")}]${userNote(e.userMsgs)}${suffix}`;
-    }
-    return `  ${lo}\u2013${hi}  ${e.count} msgs  ${formatK(e.tokens)} [tool ${e.toolPct}% | text ${e.textPct}%]${userNote(e.userMsgs)}${suffix}`;
   });
-  return `Compressible ranges (${merged.length}, oldest first):
-${lines.join("\n")}`;
-}
-var DEFAULT_T2_GUIDANCE = `Your tier-1 compression summaries have accumulated. Distill them into a single denser tier-2 summary. Use block IDs as boundaries (startId and endId as bN). Any raw (uncompressed) messages sitting between the boundary blocks are absorbed into the tier-2 block as well \u2014 apply HOW TO COMPRESS to those raw messages and the TIER 2 distillation rules to the existing summaries, so the whole span is covered and nothing is lost.`;
-var DEFAULT_T3_GUIDANCE = `Your tier-2 compression summaries have accumulated. Condense them further into a tier-3 ultra-condensed summary. Use block IDs as boundaries (startId and endId as bN). Any raw (uncompressed) messages sitting between the boundary blocks are absorbed into the tier-3 block as well \u2014 apply HOW TO COMPRESS to those raw messages and the TIER 3 condensation rules to the existing summaries, so the whole span is covered and nothing is lost.`;
-function tierGuidance(tier, sections) {
-  const value = tier === 2 ? sections.t2Guidance : sections.t3Guidance;
-  if (value !== void 0) return value;
-  return tier === 2 ? DEFAULT_T2_GUIDANCE : DEFAULT_T3_GUIDANCE;
-}
-function compact(parts) {
-  while (parts.length > 0 && parts[0] === "") parts.shift();
-  return parts;
-}
-var ONE_CALL_HINT = "ONE call, ONE string \u2014 fold every range you keep into a single compress call: one plain string holding one block per range ('m00150\u2013m00220 topic' header line, then the summary). Ranges you still need can wait \u2014 they reappear in later nudges; never split the batch across separate calls.";
-var ANTHROPIC_LANE_NOTE = "Write the summary ONLY as the `compress` tool's `content` argument. Never emit `<analysis>` or `<summary>` tags in your reply text \u2014 they are not parsed, and a reply without a tool call ends the turn.";
-var TURN_ALIGNED_NOTE = "Turn-aligned mode is ON: fold boundaries align to user turns, and turn-start user messages stay verbatim on the wire (oversized messages past the protection cap may still be folded). Do NOT quote or restate user words inside a summary \u2014 user messages are already present and exact; reference a user message by its mNNNNN ref instead. Restating the user risks a paraphrase being read back as their literal words.";
-function renderNudgeText(decision, prompts = defaultPrompts, sections = {}, protocol) {
-  const breakdownStr = formatBreakdown(decision.contextBreakdown);
-  const rangesStr = formatRanges(
-    decision.compressibleRanges,
-    decision.protectedRanges ?? []
-  );
-  const blockMapStr = formatBlockMap(decision.activeBlockSpans ?? []);
-  const laneNote = protocol === "anthropic" ? ANTHROPIC_LANE_NOTE : null;
-  const isEmergency = !!decision.breakdown?.emergencyOverride || !!decision.breakdown?.overLimit || !!decision.breakdown?.escalationBand;
-  if (decision.tier !== null && decision.tier >= 2) {
-    const isT2 = decision.tier === 2;
-    const targets = decision.tierTargetBlocks ?? [];
-    const blockList = formatTierTargetBlocks(targets);
-    const startId = targets[0]?.blockId ?? "b1";
-    const endId = targets[targets.length - 1]?.blockId ?? "b5";
-    const voice = isEmergency ? "emergency" : "gentle";
-    const triggerLine = isEmergency ? `[EMERGENCY \u2014 TIER ${decision.tier} ${isT2 ? "DISTILLATION" : "CONDENSATION"}] Context limit reached \u2014 distill NOW into a denser summary to reclaim tokens.` : `[TIER ${decision.tier} ${isT2 ? "DISTILLATION" : "CONDENSATION"} TRIGGER]`;
-    const guidance = tierGuidance(isT2 ? 2 : 3, sections);
-    const head = efficiencyNote(prompts, sections);
-    return {
-      voice,
-      text: compact([
-        ...head === null ? [] : [head],
-        "",
-        breakdownStr,
-        "",
-        triggerLine,
-        ...guidance === null ? [] : [guidance],
-        blockList,
-        `Example: compress({ content: "${startId}\u2013${endId} optional topic\\nsummary markdown..." })`,
-        "",
-        prompts.howToCompressRules,
-        "",
-        isT2 ? prompts.tier2DistillRules : prompts.tier3CondenseRules,
-        ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
-        ...laneNote === null ? [] : ["", laneNote]
-      ]).join("\n")
-    };
-  }
-  if (isEmergency) {
-    const head = emergencyHeader(prompts, sections);
-    return {
-      voice: "emergency",
-      text: compact([
-        ...head === null ? [] : [head],
-        "",
-        breakdownStr,
-        "",
-        prompts.howToCompressRules,
-        "",
-        "Only use IDs from visible messages above. Compress older work first.",
-        "",
-        rangesStr,
-        ...blockMapStr ? ["", blockMapStr] : [],
-        "",
-        ONE_CALL_HINT,
-        ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
-        ...laneNote === null ? [] : ["", laneNote]
-      ]).join("\n")
-    };
-  }
-  const gentleHead = efficiencyNote(prompts, sections);
-  return {
-    voice: "gentle",
-    text: compact([
-      ...gentleHead === null ? [] : [gentleHead],
-      "",
-      breakdownStr,
-      "",
-      prompts.howToCompressRules,
-      "",
-      rangesStr,
-      ...blockMapStr ? ["", blockMapStr] : [],
-      "",
-      `\u{1F4A1} If you compress, fold the ranges you keep in ONE call \u2014 ONE plain string holding every range, each block starting with its 'mNNNNN\u2013mNNNNN topic' header line (a valid JSON string: \\" and \\n). Ranges the task still needs can wait \u2014 they reappear in later nudges.`,
-      ...decision.turnAligned === true ? ["", TURN_ALIGNED_NOTE] : [],
-      ...laneNote === null ? [] : ["", laneNote]
-    ]).join("\n")
-  };
-}
-var VIABLE_RANGE_MIN_TOKENS = 200;
-function viableRanges(ranges) {
-  return ranges.filter((r) => r.tokens >= VIABLE_RANGE_MIN_TOKENS);
-}
-function isHighSurrogate(c) {
-  return c >= 55296 && c <= 56319;
-}
-function isLowSurrogate(c) {
-  return c >= 56320 && c <= 57343;
-}
-function clampPrefix(text, maxUnits) {
-  const cut = Math.min(maxUnits, text.length);
-  if (cut > 0 && isHighSurrogate(text.charCodeAt(cut - 1)))
-    return text.slice(0, cut - 1);
-  return text.slice(0, cut);
-}
-function clampWindow(text, start, end) {
-  let s = Math.max(0, Math.min(start, text.length));
-  let e = Math.min(text.length, Math.max(s, end));
-  if (s > 0 && isLowSurrogate(text.charCodeAt(s))) s += 1;
-  if (e > s && isHighSurrogate(text.charCodeAt(e - 1))) e -= 1;
-  return text.slice(s, Math.max(s, e));
-}
-function scrubLoneSurrogates(text) {
-  return text.replace(/[\ud800-\udbff](?![\udc00-\udfff])/g, "\uFFFD").replace(/(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\uFFFD");
+  return { baseRefs, recentIds };
 }
 
 // kernel/dist/index.js
@@ -4715,10 +4863,18 @@ function projectUnit(input) {
     input.config,
     shared
   );
-  const protectedUserIds = recentUserMessageIds(
+  const protectedUserIds = shared?.recentUserProtectedIds ?? computeRecentUserProtectedIds(
     input.messages,
-    input.preExistingCoverage
-  );
+    input.state,
+    input.config,
+    defaultCountTokens,
+    input.config.turnAligned === true ? classifyTurnMessages(
+      input.messages,
+      input.preExistingCoverage,
+      input.config,
+      defaultCountTokens
+    ).anchors : void 0
+  ).recentIds;
   const userHitIds = directMessageIds.filter((id) => protectedUserIds.has(id));
   if (userHitIds.length > 0) {
     const hitRefs = userHitIds.map((id) => input.state.messageRefs.byRaw[id] ?? id).join(", ");
@@ -5090,6 +5246,14 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
   }
   const byId = buildIndexByMessageId(messages);
   const covered = coveredMessageIds(state);
+  const turnAnchors = config.turnAligned === true ? classifyTurnMessages(messages, covered, config, countTokens).anchors : void 0;
+  const recentUserProtectedIds2 = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors
+  ).recentIds;
   return {
     byId,
     liveCarrierIds,
@@ -5100,6 +5264,7 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
     pairByCallId: buildPairMap(messages),
     toolPairExtremes: buildToolPairExtremes(messages),
     anchorMessage: lastUserAnchor(messages, covered, config),
+    recentUserProtectedIds: recentUserProtectedIds2,
     integrityPre: buildIntegrityPre(messages),
     blockSpans: buildBlockIndexSpans(state, byId),
     // #8432: one classification per projection pass. Screen, report AND
@@ -5492,80 +5657,19 @@ function isSyntheticOrPruned(message, covered) {
   return covered.has(message.id);
 }
 function computeProtectedRefs(messages, state, config, countTokens = defaultCountTokens) {
-  const preserveN = config.preserveRecentMessages;
-  const preserveTokens = config.preserveRecentTokens;
   const covered = coveredMessageIds(state);
-  const result = /* @__PURE__ */ new Set();
-  const visible = [];
-  for (const msg of messages) {
-    if (isSyntheticOrPruned(msg, covered)) continue;
-    if (isNeverPreserveRecent(
-      msg,
-      config.neverPreserveRecentTools,
-      config.preserveRecentTools
-    ))
-      continue;
-    const ref = state.messageRefs.byRaw[msg.id];
-    if (!ref || ref === "BLOCKED") continue;
-    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
-  }
-  for (const id of recentUserMessageIds(messages, covered)) {
+  const turnAnchors = config.turnAligned === true ? classifyTurnMessages(messages, covered, config, countTokens).anchors : void 0;
+  const { baseRefs, recentIds } = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors
+  );
+  const result = new Set(baseRefs);
+  for (const id of recentIds) {
     const ref = state.messageRefs.byRaw[id];
     if (ref && ref !== "BLOCKED") result.add(ref);
-  }
-  if (preserveN > 0) {
-    for (const m2 of visible.slice(-preserveN)) {
-      result.add(m2.ref);
-    }
-  }
-  if (preserveTokens > 0) {
-    let tokenAccum = 0;
-    for (let i = visible.length - 1; i >= 0 && tokenAccum < preserveTokens; i--) {
-      result.add(visible[i].ref);
-      tokenAccum += visible[i].tokens;
-    }
-  }
-  if (preserveN > 0) {
-    const anchor = lastUserAnchor(messages, covered, config);
-    if (anchor) {
-      const ref = state.messageRefs.byRaw[anchor.id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-  if (config.turnAligned === true) {
-    const { anchors } = classifyTurnMessages(messages, covered, config, countTokens);
-    for (const id of anchors) {
-      const ref = state.messageRefs.byRaw[id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-  {
-    const msgByRef = /* @__PURE__ */ new Map();
-    for (const m2 of messages) {
-      const ref = m2.id ? state.messageRefs.byRaw[m2.id] : void 0;
-      if (ref && ref !== "BLOCKED") msgByRef.set(ref, m2);
-    }
-    const callRefByToolCallId = /* @__PURE__ */ new Map();
-    const resultRefByToolCallId = /* @__PURE__ */ new Map();
-    for (const m2 of messages) {
-      if (!m2.id || typeof m2.toolCallId !== "string") continue;
-      if (isSyntheticOrPruned(m2, covered)) continue;
-      const ref = state.messageRefs.byRaw[m2.id];
-      if (!ref || ref === "BLOCKED") continue;
-      if (m2.contentType === "tool-call") callRefByToolCallId.set(m2.toolCallId, ref);
-      else if (m2.contentType === "tool-result") resultRefByToolCallId.set(m2.toolCallId, ref);
-    }
-    for (const ref of [...result]) {
-      const m2 = msgByRef.get(ref);
-      if (!m2 || typeof m2.toolCallId !== "string") continue;
-      if (m2.contentType === "tool-call") {
-        const r = resultRefByToolCallId.get(m2.toolCallId);
-        if (r) result.add(r);
-      } else if (m2.contentType === "tool-result") {
-        const c = callRefByToolCallId.get(m2.toolCallId);
-        if (c) result.add(c);
-      }
-    }
   }
   return result;
 }
@@ -13681,6 +13785,22 @@ var AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
 var AFFIX_PROVENANCE_VERSION = 1;
 var AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
 var AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+var REFERENCE_FRAGMENT_SUFFIX = ":tc-ref-";
+function referenceFragmentIndex(id) {
+  const at = id.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX);
+  if (at <= 0) return null;
+  const tail = id.slice(at + REFERENCE_FRAGMENT_SUFFIX.length);
+  if (!/^\d+$/.test(tail)) return null;
+  return Number(tail);
+}
+function baseSessionEntryId(id) {
+  let base = id;
+  if (referenceFragmentIndex(base) !== null) {
+    base = base.slice(0, base.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX));
+  }
+  const hash = base.indexOf("#");
+  return hash > 0 ? base.slice(0, hash) : base;
+}
 function parseAffixProvenanceEntry(entry) {
   const raw = entry;
   if (raw.type !== "custom" || raw.customType !== AFFIX_PROVENANCE_CUSTOM_TYPE) return void 0;
@@ -13858,6 +13978,78 @@ function isOrcaReceiptNotice(text) {
   const match = ORCA_RECEIPT_NOTICE.exec(text);
   return match !== null && match[0] === text && match[1] === "1" === (match[2] === "message");
 }
+function splitReferenceMessage(text) {
+  const lines = [];
+  let start = 0;
+  while (start < text.length) {
+    const nl = text.indexOf("\n", start);
+    const end = nl < 0 ? text.length : nl + 1;
+    const raw = text.slice(start, end);
+    const content = raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+    lines.push({ start, end, content });
+    start = end;
+  }
+  const pairs = [];
+  let open = null;
+  let fenceChar = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const content = lines[i].content;
+    const fence = /^\s*(`{3,}|~{3,})/.exec(content);
+    if (fence) {
+      const marker = fence[1];
+      if (fenceChar === null) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar !== null) continue;
+    if (content === "[tc-reference]") {
+      if (open !== null) return null;
+      open = i;
+    } else if (content === "[/tc-reference]") {
+      if (open === null) return null;
+      pairs.push({ open, close: i });
+      open = null;
+    }
+  }
+  if (open !== null || pairs.length === 0) return null;
+  const pieces = [];
+  let cursor = 0;
+  for (const pair of pairs) {
+    const openLine = lines[pair.open];
+    const closeLine = lines[pair.close];
+    const openEnd = openLine.end;
+    const closeStart = closeLine.start;
+    const body = text.slice(openEnd, closeStart);
+    const sepLen = body.endsWith("\r\n") ? 2 : body.endsWith("\n") ? 1 : 0;
+    const refEnd = closeStart - sepLen;
+    const refText = text.slice(openEnd, refEnd);
+    if (refText.length === 0) return null;
+    if (openEnd > cursor) pieces.push({ text: text.slice(cursor, openEnd), reference: false });
+    pieces.push({ text: refText, reference: true });
+    cursor = refEnd;
+  }
+  if (cursor < text.length) pieces.push({ text: text.slice(cursor), reference: false });
+  return pieces;
+}
+function projectReferenceFragments(text, id) {
+  const pieces = splitReferenceMessage(text);
+  if (!pieces) return null;
+  return pieces.map((piece, index) => ({
+    id: index === 0 ? id : `${id}${REFERENCE_FRAGMENT_SUFFIX}${index}`,
+    role: "user",
+    contentType: "text",
+    text: piece.text,
+    provenance: "user",
+    originMessageId: id,
+    ...piece.reference ? { referenceSegment: true } : {}
+  }));
+}
 function projectMessage(message, id, affix) {
   const msg = message;
   const role = msg.role;
@@ -13877,6 +14069,12 @@ function projectMessage(message, id, affix) {
         }
         return out;
       }
+      return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
+    }
+    const plain = typeof msg.content === "string" ? text : Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string" ? msg.content[0].text : null;
+    if (plain !== null) {
+      const fragments = projectReferenceFragments(plain, id);
+      if (fragments) return fragments;
     }
     return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
   }
@@ -14039,6 +14237,41 @@ ${stableTag}` : stableTag : text;
   }
   return { ...original, content: finalText };
 }
+function reconstructReferenceMessage(original, fragments) {
+  let text = "";
+  let firstTag = null;
+  for (const core of fragments) {
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const stableTag = firstTag ? rewriteTagTokens(firstTag, text) : null;
+  const finalText = stableTag ? text.length > 0 ? `${text}
+
+${stableTag}` : stableTag : text;
+  const base = original;
+  if (typeof base.content === "string") {
+    return { ...original, content: finalText };
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks = [];
+    for (const block of base.content) {
+      const b2 = block;
+      if (b2?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...block, text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text", text: finalText });
+    return { ...original, content: blocks };
+  }
+  return { ...original, content: finalText };
+}
 function coreOutToAgentMessages(coreOut, originalById) {
   const out = [];
   const emittedSplit = /* @__PURE__ */ new Set();
@@ -14047,6 +14280,22 @@ function coreOutToAgentMessages(coreOut, originalById) {
     if (core.contentType === "tool-call" && core.toolCallId && core.text) {
       kernelTextByCallId.set(core.toolCallId, core.text);
     }
+  }
+  const referenceGroups = /* @__PURE__ */ new Map();
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    const origin = core.originMessageId;
+    if (!origin) continue;
+    const original = originalById.get(origin);
+    if (!original || original.role !== "user") continue;
+    const group = referenceGroups.get(origin) ?? [];
+    group.push(core);
+    referenceGroups.set(origin, group);
+  }
+  for (const group of referenceGroups.values()) {
+    group.sort(
+      (a, b2) => (referenceFragmentIndex(a.id) ?? 0) - (referenceFragmentIndex(b2.id) ?? 0)
+    );
   }
   const affixGroups = /* @__PURE__ */ new Map();
   for (const core of coreOut) {
@@ -14068,6 +14317,15 @@ function coreOutToAgentMessages(coreOut, originalById) {
   }
   for (const core of coreOut) {
     if (core.id.startsWith("acp_summary_")) continue;
+    if (core.originMessageId && referenceGroups.has(core.originMessageId)) {
+      const origin = core.originMessageId;
+      if (emittedSplit.has(origin)) continue;
+      emittedSplit.add(origin);
+      const original2 = originalById.get(origin);
+      const group = referenceGroups.get(origin);
+      if (original2 && group) out.push(reconstructReferenceMessage(original2, group));
+      continue;
+    }
     const frag = affixFragmentOf(core.id);
     if (frag) {
       if (emittedSplit.has(frag.baseId)) continue;
@@ -14251,30 +14509,45 @@ function protectLatestUserMessage(inMessages, outMessages, config, tokenCount) {
       }
     }
   }
-  const at = latest ? outMessages.findIndex((m2) => m2.id === latest.id) : -1;
-  const out = at >= 0 ? outMessages[at] : void 0;
-  if (!latest || !out || truncatedCoreBody(out, latest.text ?? "") === null) {
+  if (!latest) return { messages: outMessages, remainingTokens: tokenCount };
+  const latestOrigin = latest.originMessageId ?? latest.id;
+  const latestFragments = inMessages.filter(
+    (m2) => m2.role === "user" && (latest.provenance === "host" || m2.provenance !== "host") && (m2.originMessageId ?? m2.id) === latestOrigin
+  );
+  const truncated = [];
+  for (const original of latestFragments) {
+    const at = outMessages.findIndex((m2) => m2.id === original.id);
+    if (at < 0) continue;
+    const out = outMessages[at];
+    if (truncatedCoreBody(out, original.text ?? "") !== null) {
+      truncated.push({ at, out, original });
+    }
+  }
+  if (truncated.length === 0) {
     return { messages: outMessages, remainingTokens: tokenCount };
   }
+  const truncatedIds = new Set(truncated.map((t) => t.out.id));
   const originalById = new Map(inMessages.map((m2) => [m2.id, m2.text ?? ""]));
   let savedByOthers = 0;
   for (const m2 of outMessages) {
-    if (m2 === out) continue;
+    if (truncatedIds.has(m2.id)) continue;
     const before = originalById.get(m2.id);
     if (before === void 0 || truncatedCoreBody(m2, before) === null) continue;
     savedByOthers += defaultCountTokens(before) - defaultCountTokens(stripRefTag(m2.text ?? ""));
   }
-  const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
-  const restored = { ...out, text: `${tag}${latest.text ?? ""}` };
   const hidden = outMessages.slice();
-  hidden[at] = { ...out, text: "" };
+  const restored = truncated.map(({ at, out, original }) => {
+    const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
+    hidden[at] = { ...out, text: "" };
+    return { at, core: { ...out, text: `${tag}${original.text ?? ""}` } };
+  });
   const pending = tokenCount - savedByOthers;
   const trunc = truncateLargeToolOutputs(hidden, pending, config, defaultCountTokens, {
     protectRecentMessages: config.preserveRecentMessages,
     includeTextMessages: true
   });
   const messages = trunc.messages.slice();
-  messages[at] = restored;
+  for (const r of restored) messages[r.at] = r.core;
   return { messages, restoredId: latest.id, remainingTokens: pending - trunc.savedTokens };
 }
 function rememberEmergencyTruncation(inMessages, outMessages, state) {
@@ -20608,8 +20881,7 @@ async function abortableSleep(ms, signal) {
 // src/branch-guard.ts
 var marks = /* @__PURE__ */ new WeakMap();
 function baseIdOf2(id) {
-  const hash = id.indexOf("#");
-  return hash > 0 ? id.substring(0, hash) : id;
+  return baseSessionEntryId(id);
 }
 function findOffBranchBlocks(state, messages, persistedIds) {
   const present = /* @__PURE__ */ new Set();
@@ -21410,20 +21682,27 @@ function headPreview(text) {
   if (text.length <= PREVIEW_CHARS) return text;
   return text.slice(0, PREVIEW_CHARS) + "\n\n... (truncated; use read tool for full content)";
 }
+function messageContentFromEntry(entry, ref) {
+  const cms = entriesToCoreMessages([entry]);
+  const target = cms.find((cm) => cm.id === ref);
+  if (!target) return null;
+  if (target.originMessageId && target.id === target.originMessageId) {
+    const group = cms.filter((cm) => cm.originMessageId === target.originMessageId);
+    return { text: group.map((cm) => cm.text ?? "").join(""), role: target.role };
+  }
+  return { text: target.text ?? "", role: target.role };
+}
 function findMessageContent(ref, ctx) {
   for (const entry of ctx.sessionManager.getEntries()) {
     if (entry.type !== "message") continue;
-    for (const cm of entriesToCoreMessages([entry])) {
-      if (cm.id === ref) {
-        return { text: cm.text ?? "", role: cm.role };
-      }
-    }
+    const found = messageContentFromEntry(entry, ref);
+    if (found) return found;
   }
   return null;
 }
 async function resolveBlockMessages(block, coreMessages, ctx) {
-  const neededBaseIds = new Set(block.effectiveMessageIds.map((id) => id.split("#")[0]));
-  const presentBaseIds = new Set(coreMessages.map((m2) => m2.id.split("#")[0]));
+  const neededBaseIds = new Set(block.effectiveMessageIds.map((id) => baseSessionEntryId(id)));
+  const presentBaseIds = new Set(coreMessages.map((m2) => baseSessionEntryId(m2.id)));
   const missingBaseIds = [...neededBaseIds].filter((id) => !presentBaseIds.has(id));
   if (missingBaseIds.length === 0) return coreMessages;
   const extra = [];
@@ -21431,7 +21710,7 @@ async function resolveBlockMessages(block, coreMessages, ctx) {
     const entry = ctx.sessionManager.getEntry(baseId);
     if (entry) extra.push(...entriesToCoreMessages([entry]));
   }
-  const coveredBaseIds = new Set([...coreMessages, ...extra].map((m2) => m2.id.split("#")[0]));
+  const coveredBaseIds = new Set([...coreMessages, ...extra].map((m2) => baseSessionEntryId(m2.id)));
   const stillMissing = [...neededBaseIds].filter((id) => !coveredBaseIds.has(id));
   if (stillMissing.length > 0) {
     const ancestors = await loadAncestorEntries(ctx.sessionManager.getSessionFile(), new Set(stillMissing));
@@ -21443,12 +21722,11 @@ async function resolveBlockMessages(block, coreMessages, ctx) {
   return [...coreMessages, ...extra];
 }
 async function findAncestorMessage(ref, ctx) {
-  const baseId = ref.split("#")[0];
+  const baseId = baseSessionEntryId(ref);
   const ancestors = await loadAncestorEntries(ctx.sessionManager.getSessionFile(), /* @__PURE__ */ new Set([baseId]));
   for (const entry of ancestors) {
-    for (const cm of entriesToCoreMessages([entry])) {
-      if (cm.id === ref) return { text: cm.text ?? "", role: cm.role };
-    }
+    const found = messageContentFromEntry(entry, ref);
+    if (found) return found;
   }
   return null;
 }

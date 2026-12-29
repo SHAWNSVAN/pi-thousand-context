@@ -4,7 +4,7 @@ import type { AcpRuntime } from "./runtime.js";
 import { applyToolPromptOverrides, type ToolPromptOverrides } from "./surface.js";
 import { debug, logError, logInfo, logThrow } from "./log.js";
 import { parseBlockIdArg, collectBlockContent, markBlockRestoredInline, type CompressionBlock, type InlineRestoreResult } from "acp-kernel";
-import { entriesToCoreMessages } from "./messages.js";
+import { baseSessionEntryId, entriesToCoreMessages } from "./messages.js";
 import { assertNotAborted } from "./abort.js";
 import { loadAncestorEntries } from "./session-log.js";
 import { PROXY_STAND_DOWN_MESSAGE } from "./proxy-detect.js";
@@ -162,14 +162,28 @@ function headPreview(text: string): string {
  *  session entries since the raw text lives in pi's append-only session log,
  *  NOT in the block (blocks store only a summary + the ref pointer). Returns
  *  the text and role, or null if the ref is not found. */
+function messageContentFromEntry(
+  entry: Parameters<typeof entriesToCoreMessages>[0][number],
+  ref: string,
+): { text: string; role: string } | null {
+  const cms = entriesToCoreMessages([entry]);
+  const target = cms.find((cm) => cm.id === ref);
+  if (!target) return null;
+  // The first fragment keeps the original entry id and represents the whole
+  // original human message: restore every fragment body verbatim so the
+  // message identity used for association/recovery reads the full original.
+  if (target.originMessageId && target.id === target.originMessageId) {
+    const group = cms.filter((cm) => cm.originMessageId === target.originMessageId);
+    return { text: group.map((cm) => cm.text ?? "").join(""), role: target.role };
+  }
+  return { text: target.text ?? "", role: target.role };
+}
+
 function findMessageContent(ref: string, ctx: ExtensionContext): { text: string; role: string } | null {
   for (const entry of ctx.sessionManager.getEntries()) {
     if (entry.type !== "message") continue;
-    for (const cm of entriesToCoreMessages([entry])) {
-      if (cm.id === ref) {
-        return { text: cm.text ?? "", role: cm.role };
-      }
-    }
+    const found = messageContentFromEntry(entry, ref);
+    if (found) return found;
   }
   return null;
 }
@@ -192,8 +206,8 @@ async function resolveBlockMessages(
   coreMessages: ReturnType<typeof entriesToCoreMessages>,
   ctx: ExtensionContext,
 ): Promise<ReturnType<typeof entriesToCoreMessages>> {
-  const neededBaseIds = new Set(block.effectiveMessageIds.map((id) => id.split("#")[0]!));
-  const presentBaseIds = new Set(coreMessages.map((m) => m.id.split("#")[0]!));
+  const neededBaseIds = new Set(block.effectiveMessageIds.map((id) => baseSessionEntryId(id)));
+  const presentBaseIds = new Set(coreMessages.map((m) => baseSessionEntryId(m.id)));
   const missingBaseIds = [...neededBaseIds].filter((id) => !presentBaseIds.has(id));
   if (missingBaseIds.length === 0) return coreMessages;
 
@@ -203,7 +217,7 @@ async function resolveBlockMessages(
     if (entry) extra.push(...entriesToCoreMessages([entry]));
   }
 
-  const coveredBaseIds = new Set([...coreMessages, ...extra].map((m) => m.id.split("#")[0]!));
+  const coveredBaseIds = new Set([...coreMessages, ...extra].map((m) => baseSessionEntryId(m.id)));
   const stillMissing = [...neededBaseIds].filter((id) => !coveredBaseIds.has(id));
   if (stillMissing.length > 0) {
     const ancestors = await loadAncestorEntries(ctx.sessionManager.getSessionFile(), new Set(stillMissing));
@@ -219,12 +233,11 @@ async function resolveBlockMessages(
  *  live only in an ancestor session's log (inherited block) — scan the
  *  parentSession chain read-only. */
 async function findAncestorMessage(ref: string, ctx: ExtensionContext): Promise<{ text: string; role: string } | null> {
-  const baseId = ref.split("#")[0]!;
+  const baseId = baseSessionEntryId(ref);
   const ancestors = await loadAncestorEntries(ctx.sessionManager.getSessionFile(), new Set([baseId]));
   for (const entry of ancestors) {
-    for (const cm of entriesToCoreMessages([entry])) {
-      if (cm.id === ref) return { text: cm.text ?? "", role: cm.role };
-    }
+    const found = messageContentFromEntry(entry, ref);
+    if (found) return found;
   }
   return null;
 }

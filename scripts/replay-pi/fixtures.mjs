@@ -258,3 +258,47 @@ export function summary2(branch) {
     "The external explicit-notes experiment id is not part of this session summary.",
   ].join(" ");
 }
+
+export const E1_BUDGET = {
+  markers: {
+    u1Before: "E1B_U1_BEFORE",
+    u1After: "E1B_U1_AFTER",
+    u2Before: "E1B_U2_BEFORE",
+    u2After: "E1B_U2_AFTER",
+    u3Before: "E1B_U3_BEFORE",
+    u3After: "E1B_U3_AFTER",
+    u4Before: "E1B_U4_BEFORE",
+    u4After: "E1B_U4_AFTER",
+    currentBefore: "E1B_CURRENT_BEFORE",
+    currentAfter: "E1B_CURRENT_AFTER",
+    u1Data: "[E1B-U1-0001]",
+    u2Data: "[E1B-U2-0001]",
+    u3Data: "[E1B-U3-0001]",
+    u4Data: "[E1B-U4-0001]",
+    currentData: "[E1B-CURRENT-0001]",
+  },
+  dataPlan: [
+    { key: "u1", label: "E1B-U1", tokens: 5000 },
+    { key: "u2", label: "E1B-U2", tokens: 5000 },
+    { key: "u3", label: "E1B-U3", tokens: 13000 },
+    { key: "u4", label: "E1B-U4", tokens: 9000 },
+    { key: "current", label: "E1B-CURRENT", tokens: 3000 },
+  ],
+};
+
+export function buildE1BudgetMessages() {
+  const data = buildE1Data(E1_BUDGET.dataPlan);
+  const m = E1_BUDGET.markers;
+  const wrap = (before, body, after) =>
+    `${before} keep-before verbatim\n[tc-reference]\n${body}\n[/tc-reference]\n${after} keep-after verbatim`;
+  return {
+    data,
+    messages: [
+      wrap(m.u1Before, data.u1, m.u1After),
+      wrap(m.u2Before, data.u2, m.u2After),
+      wrap(m.u3Before, data.u3, m.u3After),
+      wrap(m.u4Before, data.u4, m.u4After),
+      wrap(m.currentBefore, data.current, m.currentAfter),
+    ],
+  };
+}

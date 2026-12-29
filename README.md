@@ -19,6 +19,14 @@ keeping the model-facing resident surface small.
   render-time post-fold re-anchor.
 - User-level only configuration under `~/.pi/acp.json`, with user prompt packs
   under `~/.pi/acp/packs`.
+- Marked reference history budget (experimental): plain-text human messages can
+  wrap data in exclusive lines `[tc-reference]` / `[/tc-reference]`. Among the
+  5 recent human messages, only complete marked reference bodies that fit the
+  20,000-token budget (newest-first contiguous suffix) keep recent-user
+  protection; the latest input and independently protected segments stay whole.
+  Unclosed, nested, quoted, fenced-code, or non-text content stays conservative.
+  Past-budget reference bodies fold through the existing `compress` entry while
+  their surrounding instruction fragments remain verbatim.
 
 ## Install
 

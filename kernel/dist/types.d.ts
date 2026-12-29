@@ -53,6 +53,15 @@ export interface CoreMessage {
      * recommend); "host" = host-injected/custom content projected as a user
      * message, foldable. Absent = unknown (legacy/other hosts), foldable. */
     provenance?: "user" | "host";
+    /** Original human-message identity for host-split fragments (marked
+     *  reference data vs surrounding instructions). Absent = this message is
+     *  its own original. Used to count one human slot per original message and
+     *  to reconstruct the single outbound user message. */
+    originMessageId?: string;
+    /** True when this fragment is the body of a valid exclusive-line
+     *  [tc-reference] pair; only these fragments participate in the reference
+     *  history-token budget. */
+    referenceSegment?: boolean;
 }
 export type CompressionTier = 1 | 2 | 3;
 export type BlockGeneration = "young" | "old";

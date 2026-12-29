@@ -1,6 +1,7 @@
-import type { Config, CoreMessage } from "./types.js";
+import type { CompressionState, Config, CoreMessage } from "./types.js";
 import { SUMMARY_HEADER } from "./prune.js";
 import { hasRefRecoverableMediaPayload } from "./media-refs.js";
+import { countMessageTokens, defaultCountTokens } from "./tokenize.js";
 
 /** Tools that are ALWAYS protected, regardless of user config. These are ACP's
  *  own metadata tools whose records must remain in context: compress calls
@@ -815,18 +816,235 @@ function isObjWith(v: unknown, key: string, value: unknown): boolean {
 /** Lean: how many recent verbatim user messages are hard-protected. */
 export const PROTECTED_USER_MESSAGES = 5;
 
+/** Experimental history budget for explicitly marked [tc-reference] data. */
+export const REFERENCE_BUDGET_TOKENS = 20_000;
+
+/**
+ * Lean: base soft-protection refs (Rules 1-4 + tool-pair closure) without the
+ * provenance user rule. Shared by recommend and unit-projection so the
+ * reference budget treats independently protected segments identically on the
+ * advertise and apply paths.
+ */
+export function computeBaseProtectedRefs(
+  messages: CoreMessage[],
+  state: CompressionState,
+  config: Config,
+  countTokens: (text: string) => number = defaultCountTokens,
+  turnAnchorIds?: ReadonlySet<string>,
+): Set<string> {
+  const preserveN = config.preserveRecentMessages;
+  const preserveTokens = config.preserveRecentTokens;
+  const covered = coveredMessageIdsOf(state);
+
+  const result = new Set<string>();
+  const visible: { ref: string; tokens: number }[] = [];
+  for (const msg of messages) {
+    if (
+      msg.text?.startsWith(SUMMARY_HEADER) ||
+      covered.has(msg.id)
+    ) {
+      continue;
+    }
+    if (
+      isNeverPreserveRecent(
+        msg,
+        config.neverPreserveRecentTools,
+        config.preserveRecentTools,
+      )
+    ) {
+      continue;
+    }
+    const ref = state.messageRefs.byRaw[msg.id];
+    if (!ref || ref === "BLOCKED") continue;
+    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
+  }
+
+  if (preserveN > 0) {
+    for (const m of visible.slice(-preserveN)) result.add(m.ref);
+  }
+
+  if (preserveTokens > 0) {
+    let tokenAccum = 0;
+    for (let i = visible.length - 1; i >= 0 && tokenAccum < preserveTokens; i--) {
+      result.add(visible[i]!.ref);
+      tokenAccum += visible[i]!.tokens;
+    }
+  }
+
+  if (preserveN > 0) {
+    const anchor = lastUserAnchor(messages, covered, config);
+    if (anchor) {
+      const ref = state.messageRefs.byRaw[anchor.id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+
+  if (config.turnAligned === true && turnAnchorIds) {
+    for (const id of turnAnchorIds) {
+      const ref = state.messageRefs.byRaw[id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+
+  const msgByRef = new Map<string, CoreMessage>();
+  for (const m of messages) {
+    const ref = m.id ? state.messageRefs.byRaw[m.id] : undefined;
+    if (ref && ref !== "BLOCKED") msgByRef.set(ref, m);
+  }
+  const callRefByToolCallId = new Map<string, string>();
+  const resultRefByToolCallId = new Map<string, string>();
+  for (const m of messages) {
+    if (!m.id || typeof m.toolCallId !== "string") continue;
+    if (m.text?.startsWith(SUMMARY_HEADER) || covered.has(m.id)) continue;
+    const ref = state.messageRefs.byRaw[m.id];
+    if (!ref || ref === "BLOCKED") continue;
+    if (m.contentType === "tool-call") callRefByToolCallId.set(m.toolCallId, ref);
+    else if (m.contentType === "tool-result") resultRefByToolCallId.set(m.toolCallId, ref);
+  }
+  for (const ref of [...result]) {
+    const m = msgByRef.get(ref);
+    if (!m || typeof m.toolCallId !== "string") continue;
+    if (m.contentType === "tool-call") {
+      const r = resultRefByToolCallId.get(m.toolCallId);
+      if (r) result.add(r);
+    } else if (m.contentType === "tool-result") {
+      const c = callRefByToolCallId.get(m.toolCallId);
+      if (c) result.add(c);
+    }
+  }
+  return result;
+}
+
+// Local covered-set helper avoiding a cycle with recommend/state re-exports.
+function coveredMessageIdsOf(state: CompressionState): Set<string> {
+  const covered = new Set<string>();
+  for (const block of state.blocks) {
+    if (!block.active) continue;
+    for (const id of block.effectiveMessageIds) covered.add(id);
+  }
+  return covered;
+}
+
+export interface RecentUserProtectionOptions {
+  countTokens?: (text: string) => number;
+  referenceBudgetTokens?: number;
+  /** Segments already protected by independent rules stay protected and don't
+   * consume the reference budget. */
+  isIndependentProtected?: (msg: CoreMessage) => boolean;
+}
+
+/**
+ * Rule 0 with the marked-reference history budget:
+ *  - Recent slots are counted per original human message (fragments sharing
+ *    originMessageId count as one), skipping covered originals.
+ *  - The latest human input stays whole; its reference segments don't consume
+ *    budget.
+ *  - Other recent groups: non-reference fragments stay verbatim protected;
+ *    reference fragments are kept newest-to-oldest while they fit the complete
+ *    contiguous suffix within the budget. The first segment that does not fit
+ *    stops the scan (older segments lose recent protection too).
+ */
+export function recentUserProtectedIds(
+  messages: readonly CoreMessage[],
+  covered: ReadonlySet<string>,
+  limit: number = PROTECTED_USER_MESSAGES,
+  options: RecentUserProtectionOptions = {},
+): Set<string> {
+  const countTokens = options.countTokens ?? defaultCountTokens;
+  const budget = options.referenceBudgetTokens ?? REFERENCE_BUDGET_TOKENS;
+  const isIndependent = options.isIndependentProtected;
+  const groupsInOrder: { key: string; fragments: CoreMessage[] }[] = [];
+  const byKey = new Map<string, { key: string; fragments: CoreMessage[] }>();
+  for (const msg of messages) {
+    if (msg.provenance !== "user") continue;
+    const key = msg.originMessageId ?? msg.id;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, fragments: [] };
+      byKey.set(key, group);
+      groupsInOrder.push(group);
+    }
+    group.fragments.push(msg);
+  }
+  const visibleGroups = groupsInOrder.filter((g) =>
+    g.fragments.some((m) => !covered.has(m.id)),
+  );
+  const recentGroups = visibleGroups.slice(-limit);
+  const protectedIds = new Set<string>();
+  const latestGroup = recentGroups[recentGroups.length - 1];
+
+  const referenceCandidates: { id: string; tokens: number }[] = [];
+  for (let gi = recentGroups.length - 1; gi >= 0; gi--) {
+    const group = recentGroups[gi]!;
+    const isLatest = group === latestGroup;
+    for (let fi = group.fragments.length - 1; fi >= 0; fi--) {
+      const msg = group.fragments[fi]!;
+      if (covered.has(msg.id)) continue;
+      const independent = isLatest || isIndependent?.(msg) === true;
+      if (!msg.referenceSegment) {
+        protectedIds.add(msg.id);
+        continue;
+      }
+      if (independent) {
+        protectedIds.add(msg.id);
+        continue;
+      }
+      referenceCandidates.push({
+        id: msg.id,
+        tokens: countTokens(msg.text ?? ""),
+      });
+    }
+  }
+
+  let remaining = budget;
+  let stopped = false;
+  for (const candidate of referenceCandidates) {
+    if (stopped || candidate.tokens > remaining) {
+      stopped = true;
+      continue;
+    }
+    protectedIds.add(candidate.id);
+    remaining -= candidate.tokens;
+  }
+  return protectedIds;
+}
+
 /** Ids of the most recent uncovered provenance-"user" messages. */
 export function recentUserMessageIds(
   messages: readonly CoreMessage[],
   covered: Set<string>,
   limit: number = PROTECTED_USER_MESSAGES,
+  options: RecentUserProtectionOptions = {},
 ): Set<string> {
-  const ids: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && ids.length < limit; i--) {
-    const msg = messages[i]!;
-    if (msg.provenance !== "user") continue;
-    if (covered.has(msg.id)) continue;
-    ids.push(msg.id);
-  }
-  return new Set(ids);
+  return recentUserProtectedIds(messages, covered, limit, options);
+}
+
+/** Full recent-user protection set computed with the shared base rules. */
+export function computeRecentUserProtectedIds(
+  messages: CoreMessage[],
+  state: CompressionState,
+  config: Config,
+  countTokens: (text: string) => number = defaultCountTokens,
+  turnAnchorIds?: ReadonlySet<string>,
+): { baseRefs: Set<string>; recentIds: Set<string> } {
+  const covered = coveredMessageIdsOf(state);
+  const baseRefs = computeBaseProtectedRefs(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchorIds,
+  );
+  const recentIds = recentUserProtectedIds(messages, covered, PROTECTED_USER_MESSAGES, {
+    countTokens,
+    isIndependentProtected: (msg) => {
+      const ref = msg.id ? state.messageRefs.byRaw[msg.id] : undefined;
+      return (
+        (Boolean(ref) && ref !== "BLOCKED" && baseRefs.has(ref!)) ||
+        isMessageProtected(msg, config) ||
+        hasUnrecoverableMediaPayload(msg)
+      );
+    },
+  });
+  return { baseRefs, recentIds };
 }

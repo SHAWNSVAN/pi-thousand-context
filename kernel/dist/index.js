@@ -1,36 +1,4 @@
 import {
-  COMPRESS_EXCHANGE_KEEP_RECENT,
-  SUMMARY_HEADER,
-  appendMediaRefsSection,
-  baseIdOf,
-  collectAgedCompressCallIds,
-  collectFailedCompressCallIds,
-  collectFoldMediaRefs,
-  collectLatestProtected,
-  collectProtectedToolCallIds,
-  hasMediaPayload,
-  hasUnrecoverableMediaPayload,
-  isCompressToolName,
-  isCovered,
-  isMessageLatestProtected,
-  isMessageProtected,
-  isMessageProtectedWithPairing,
-  isNeverPreserveRecent,
-  isRenderedSummaryMessage,
-  isSummaryMessageId,
-  lastUserAnchor,
-  matchToolMessagePattern,
-  matchToolPath,
-  matchToolPattern,
-  parseMediaRefsSection,
-  prune,
-  recentUserMessageIds,
-  summaryBlockIdOf,
-  summaryMessageId,
-  toolPathOf,
-  virtualToolPathOf
-} from "./chunk-6MAWOA2T.js";
-import {
   BLOCKED_REF,
   COMPRESS_PHILOSOPHY,
   HOW_TO_COMPRESS_RULES,
@@ -42,12 +10,8 @@ import {
   assignRefs,
   clampPrefix,
   clampWindow,
-  countMessageTokens,
-  createBpeTokenizer,
-  defaultCountTokens,
   defaultPrompts,
   emptyRefMap,
-  estimateTokensFast,
   formatRanges,
   highestUsedIndex,
   indexToRef,
@@ -59,9 +23,46 @@ import {
   resolvePrompts,
   restampRefsToLedger,
   scrubLoneSurrogates,
-  thinkingTokenValue,
   viableRanges
-} from "./chunk-UZVGZCUP.js";
+} from "./chunk-P3SCPJJN.js";
+import {
+  COMPRESS_EXCHANGE_KEEP_RECENT,
+  SUMMARY_HEADER,
+  appendMediaRefsSection,
+  baseIdOf,
+  collectAgedCompressCallIds,
+  collectFailedCompressCallIds,
+  collectFoldMediaRefs,
+  collectLatestProtected,
+  collectProtectedToolCallIds,
+  computeRecentUserProtectedIds,
+  hasMediaPayload,
+  hasUnrecoverableMediaPayload,
+  isCompressToolName,
+  isCovered,
+  isMessageLatestProtected,
+  isMessageProtected,
+  isMessageProtectedWithPairing,
+  isRenderedSummaryMessage,
+  isSummaryMessageId,
+  lastUserAnchor,
+  matchToolMessagePattern,
+  matchToolPath,
+  matchToolPattern,
+  parseMediaRefsSection,
+  prune,
+  summaryBlockIdOf,
+  summaryMessageId,
+  toolPathOf,
+  virtualToolPathOf
+} from "./chunk-D5SW7L4F.js";
+import {
+  countMessageTokens,
+  createBpeTokenizer,
+  defaultCountTokens,
+  estimateTokensFast,
+  thinkingTokenValue
+} from "./chunk-YBQ7MUQS.js";
 import {
   activeBlocks,
   advanceSurvival,
@@ -4060,10 +4061,18 @@ function projectUnit(input) {
     input.config,
     shared
   );
-  const protectedUserIds = recentUserMessageIds(
+  const protectedUserIds = shared?.recentUserProtectedIds ?? computeRecentUserProtectedIds(
     input.messages,
-    input.preExistingCoverage
-  );
+    input.state,
+    input.config,
+    defaultCountTokens,
+    input.config.turnAligned === true ? classifyTurnMessages(
+      input.messages,
+      input.preExistingCoverage,
+      input.config,
+      defaultCountTokens
+    ).anchors : void 0
+  ).recentIds;
   const userHitIds = directMessageIds.filter((id) => protectedUserIds.has(id));
   if (userHitIds.length > 0) {
     const hitRefs = userHitIds.map((id) => input.state.messageRefs.byRaw[id] ?? id).join(", ");
@@ -4435,6 +4444,14 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
   }
   const byId = buildIndexByMessageId(messages);
   const covered = coveredMessageIds(state);
+  const turnAnchors = config.turnAligned === true ? classifyTurnMessages(messages, covered, config, countTokens).anchors : void 0;
+  const recentUserProtectedIds = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors
+  ).recentIds;
   return {
     byId,
     liveCarrierIds,
@@ -4445,6 +4462,7 @@ function buildProjectionShared(messages, state, config, countTokens = defaultCou
     pairByCallId: buildPairMap(messages),
     toolPairExtremes: buildToolPairExtremes(messages),
     anchorMessage: lastUserAnchor(messages, covered, config),
+    recentUserProtectedIds,
     integrityPre: buildIntegrityPre(messages),
     blockSpans: buildBlockIndexSpans(state, byId),
     // #8432: one classification per projection pass. Screen, report AND
@@ -4936,80 +4954,19 @@ function isSyntheticOrPruned(message, covered) {
   return covered.has(message.id);
 }
 function computeProtectedRefs(messages, state, config, countTokens = defaultCountTokens) {
-  const preserveN = config.preserveRecentMessages;
-  const preserveTokens = config.preserveRecentTokens;
   const covered = coveredMessageIds(state);
-  const result = /* @__PURE__ */ new Set();
-  const visible = [];
-  for (const msg of messages) {
-    if (isSyntheticOrPruned(msg, covered)) continue;
-    if (isNeverPreserveRecent(
-      msg,
-      config.neverPreserveRecentTools,
-      config.preserveRecentTools
-    ))
-      continue;
-    const ref = state.messageRefs.byRaw[msg.id];
-    if (!ref || ref === "BLOCKED") continue;
-    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
-  }
-  for (const id of recentUserMessageIds(messages, covered)) {
+  const turnAnchors = config.turnAligned === true ? classifyTurnMessages(messages, covered, config, countTokens).anchors : void 0;
+  const { baseRefs, recentIds } = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors
+  );
+  const result = new Set(baseRefs);
+  for (const id of recentIds) {
     const ref = state.messageRefs.byRaw[id];
     if (ref && ref !== "BLOCKED") result.add(ref);
-  }
-  if (preserveN > 0) {
-    for (const m of visible.slice(-preserveN)) {
-      result.add(m.ref);
-    }
-  }
-  if (preserveTokens > 0) {
-    let tokenAccum = 0;
-    for (let i = visible.length - 1; i >= 0 && tokenAccum < preserveTokens; i--) {
-      result.add(visible[i].ref);
-      tokenAccum += visible[i].tokens;
-    }
-  }
-  if (preserveN > 0) {
-    const anchor = lastUserAnchor(messages, covered, config);
-    if (anchor) {
-      const ref = state.messageRefs.byRaw[anchor.id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-  if (config.turnAligned === true) {
-    const { anchors } = classifyTurnMessages(messages, covered, config, countTokens);
-    for (const id of anchors) {
-      const ref = state.messageRefs.byRaw[id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-  {
-    const msgByRef = /* @__PURE__ */ new Map();
-    for (const m of messages) {
-      const ref = m.id ? state.messageRefs.byRaw[m.id] : void 0;
-      if (ref && ref !== "BLOCKED") msgByRef.set(ref, m);
-    }
-    const callRefByToolCallId = /* @__PURE__ */ new Map();
-    const resultRefByToolCallId = /* @__PURE__ */ new Map();
-    for (const m of messages) {
-      if (!m.id || typeof m.toolCallId !== "string") continue;
-      if (isSyntheticOrPruned(m, covered)) continue;
-      const ref = state.messageRefs.byRaw[m.id];
-      if (!ref || ref === "BLOCKED") continue;
-      if (m.contentType === "tool-call") callRefByToolCallId.set(m.toolCallId, ref);
-      else if (m.contentType === "tool-result") resultRefByToolCallId.set(m.toolCallId, ref);
-    }
-    for (const ref of [...result]) {
-      const m = msgByRef.get(ref);
-      if (!m || typeof m.toolCallId !== "string") continue;
-      if (m.contentType === "tool-call") {
-        const r = resultRefByToolCallId.get(m.toolCallId);
-        if (r) result.add(r);
-      } else if (m.contentType === "tool-result") {
-        const c = callRefByToolCallId.get(m.toolCallId);
-        if (c) result.add(c);
-      }
-    }
   }
   return result;
 }

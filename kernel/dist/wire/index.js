@@ -1,7 +1,8 @@
 import {
   isPlainTextSystemMessage,
   isSummaryMessageId
-} from "../chunk-6MAWOA2T.js";
+} from "../chunk-D5SW7L4F.js";
+import "../chunk-YBQ7MUQS.js";
 import "../chunk-6ECDTFU5.js";
 
 // src/wire/util.ts

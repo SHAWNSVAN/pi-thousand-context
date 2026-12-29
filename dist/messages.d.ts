@@ -27,6 +27,12 @@ export interface AcpNudgeRecord {
 export declare const AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
 export declare const AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
 export declare const AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+/** Fragment id suffix for valid [tc-reference] split pieces (data or
+ *  instructions). First piece keeps the original entry id. */
+export declare const REFERENCE_FRAGMENT_SUFFIX = ":tc-ref-";
+/** Session entry id for a projected fragment id (strips tc-ref suffix and
+ *  tool-projection # suffix) so session-tree lookups still find the entry. */
+export declare function baseSessionEntryId(id: string): string;
 export interface AffixProvenance {
     prepend?: string;
     append?: string;

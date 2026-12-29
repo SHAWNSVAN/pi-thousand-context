@@ -27,12 +27,10 @@ import {
   collectFailedCompressCallIds,
   collectLatestProtected,
   collectProtectedToolCallIds,
+  computeRecentUserProtectedIds,
   hasUnrecoverableMediaPayload,
   isMessageLatestProtected,
   isMessageProtectedWithPairing,
-  isNeverPreserveRecent,
-  lastUserAnchor,
-  recentUserMessageIds,
 } from "./protected.js";
 import { countMessageTokens, defaultCountTokens } from "./tokenize.js";
 import { classifyTurnMessages } from "./turn-anchors.js";
@@ -89,130 +87,23 @@ export function computeProtectedRefs(
   // default, so a forgotten parameter can never reopen the Finding-A drift.
   countTokens: (text: string) => number = defaultCountTokens,
 ): Set<string> {
-  const preserveN = config.preserveRecentMessages;
-  const preserveTokens = config.preserveRecentTokens;
   const covered = coveredMessageIds(state);
-
-  const result = new Set<string>();
-  const visible: { ref: string; tokens: number }[] = [];
-
-  for (const msg of messages) {
-    if (isSyntheticOrPruned(msg, covered)) continue;
-    // Exclude configured large-result tools from the recent-zone window.
-    // These are big inline payloads (restorations, file bodies, command
-    // output) that the model should be free to compress again immediately;
-    // counting them toward the last-N window would make them un-compressible
-    // and hide them from recommendations. The message stays fully visible —
-    // this only affects protection scope.
-    if (
-      isNeverPreserveRecent(
-        msg,
-        config.neverPreserveRecentTools,
-        config.preserveRecentTools,
-      )
-    )
-      continue;
-    const ref = state.messageRefs.byRaw[msg.id];
-    if (!ref || ref === "BLOCKED") continue;
-    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
-  }
-
-  // Rule 0 (Lean): the most recent verbatim human messages are protected,
-  // independent of the preserve switches — recommended ranges must route
-  // around them, never span them. Older user speech folds normally.
-  for (const id of recentUserMessageIds(messages, covered)) {
+  const turnAnchors =
+    config.turnAligned === true
+      ? classifyTurnMessages(messages, covered, config, countTokens).anchors
+      : undefined;
+  const { baseRefs, recentIds } = computeRecentUserProtectedIds(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchors,
+  );
+  const result = new Set(baseRefs);
+  for (const id of recentIds) {
     const ref = state.messageRefs.byRaw[id];
     if (ref && ref !== "BLOCKED") result.add(ref);
   }
-
-  // Rule 1: last N messages
-  if (preserveN > 0) {
-    for (const m of visible.slice(-preserveN)) {
-      result.add(m.ref);
-    }
-  }
-
-  // Rule 2: last N tokens (expand backward from tail)
-  if (preserveTokens > 0) {
-    let tokenAccum = 0;
-    for (
-      let i = visible.length - 1;
-      i >= 0 && tokenAccum < preserveTokens;
-      i--
-    ) {
-      result.add(visible[i]!.ref);
-      tokenAccum += visible[i]!.tokens;
-    }
-  }
-
-  // Rule 3: last visible user message. Protected whenever recent-message
-  // protection is on (preserveRecentMessages > 0) — this couples it to the
-  // same switch as Rule 1, so setting preserveRecentMessages = 0 fully opts
-  // out (needed by tests that compress the tail). Production defaultConfig
-  // uses 5, so the last user message is always protected in practice.
-  // Note: we scan the raw messages array (not `visible`) here so the last
-  // user message is still found even when a decompress tool result was
-  // skipped above — user intent is always protected regardless of recent
-  // tool results.
-  if (preserveN > 0) {
-    const anchor = lastUserAnchor(messages, covered, config);
-    if (anchor) {
-      const ref = state.messageRefs.byRaw[anchor.id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-
-  // Rule 4 (#8432): turn-aligned mode — every turn-anchor user message joins
-  // the soft zone, so recommended ranges never span a turn boundary and the
-  // #3953 truncation keeps anchors out of manual ranges too. Gated by
-  // turnAligned ALONE (not by preserveN): the mode is an independent opt-in.
-  // Mid-turn appends (steers) are NOT zone members — they are span-safe
-  // carve members (buildCompressibleRanges / filterProtectedToolMessages).
-  if (config.turnAligned === true) {
-    const { anchors } = classifyTurnMessages(messages, covered, config, countTokens);
-    for (const id of anchors) {
-      const ref = state.messageRefs.byRaw[id];
-      if (ref && ref !== "BLOCKED") result.add(ref);
-    }
-  }
-
-  // #2886: close the tool-pair gap. neverPreserveRecentTools drops big-result
-  // tools (read/bash/...) from `visible`, so a matching tool-result can never
-  // enter the recent zone while its paired tool-call (unmatched name) can.
-  // Rules 1/2 above may then protect the call but not the result; the advisory
-  // carve keeps the call visible and folds the result, stranding an orphan
-  // function_call that strict Responses validators reject (HTTP 400). Make the
-  // zone symmetric per pair: if either half is protected, protect both. This is
-  // monotonic (only adds refs), so it cannot shrink any previously-protected set.
-  {
-    const msgByRef = new Map<string, CoreMessage>();
-    for (const m of messages) {
-      const ref = m.id ? state.messageRefs.byRaw[m.id] : undefined;
-      if (ref && ref !== "BLOCKED") msgByRef.set(ref, m);
-    }
-    const callRefByToolCallId = new Map<string, string>();
-    const resultRefByToolCallId = new Map<string, string>();
-    for (const m of messages) {
-      if (!m.id || typeof m.toolCallId !== "string") continue;
-      if (isSyntheticOrPruned(m, covered)) continue;
-      const ref = state.messageRefs.byRaw[m.id];
-      if (!ref || ref === "BLOCKED") continue;
-      if (m.contentType === "tool-call") callRefByToolCallId.set(m.toolCallId, ref);
-      else if (m.contentType === "tool-result") resultRefByToolCallId.set(m.toolCallId, ref);
-    }
-    for (const ref of [...result]) {
-      const m = msgByRef.get(ref);
-      if (!m || typeof m.toolCallId !== "string") continue;
-      if (m.contentType === "tool-call") {
-        const r = resultRefByToolCallId.get(m.toolCallId);
-        if (r) result.add(r);
-      } else if (m.contentType === "tool-result") {
-        const c = callRefByToolCallId.get(m.toolCallId);
-        if (c) result.add(c);
-      }
-    }
-  }
-
   return result;
 }
 

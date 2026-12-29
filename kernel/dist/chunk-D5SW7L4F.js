@@ -1,4 +1,8 @@
 import {
+  countMessageTokens,
+  defaultCountTokens
+} from "./chunk-YBQ7MUQS.js";
+import {
   activeBlocks,
   coveredMessageIds
 } from "./chunk-6ECDTFU5.js";
@@ -848,15 +852,161 @@ function isObjWith(v, key, value) {
   return typeof v === "object" && v !== null && v[key] === value;
 }
 var PROTECTED_USER_MESSAGES = 5;
-function recentUserMessageIds(messages, covered, limit = PROTECTED_USER_MESSAGES) {
-  const ids = [];
-  for (let i = messages.length - 1; i >= 0 && ids.length < limit; i--) {
-    const msg = messages[i];
-    if (msg.provenance !== "user") continue;
-    if (covered.has(msg.id)) continue;
-    ids.push(msg.id);
+var REFERENCE_BUDGET_TOKENS = 2e4;
+function computeBaseProtectedRefs(messages, state, config, countTokens = defaultCountTokens, turnAnchorIds) {
+  const preserveN = config.preserveRecentMessages;
+  const preserveTokens = config.preserveRecentTokens;
+  const covered = coveredMessageIdsOf(state);
+  const result = /* @__PURE__ */ new Set();
+  const visible = [];
+  for (const msg of messages) {
+    if (msg.text?.startsWith(SUMMARY_HEADER) || covered.has(msg.id)) {
+      continue;
+    }
+    if (isNeverPreserveRecent(
+      msg,
+      config.neverPreserveRecentTools,
+      config.preserveRecentTools
+    )) {
+      continue;
+    }
+    const ref = state.messageRefs.byRaw[msg.id];
+    if (!ref || ref === "BLOCKED") continue;
+    visible.push({ ref, tokens: countMessageTokens(msg, countTokens) });
   }
-  return new Set(ids);
+  if (preserveN > 0) {
+    for (const m of visible.slice(-preserveN)) result.add(m.ref);
+  }
+  if (preserveTokens > 0) {
+    let tokenAccum = 0;
+    for (let i = visible.length - 1; i >= 0 && tokenAccum < preserveTokens; i--) {
+      result.add(visible[i].ref);
+      tokenAccum += visible[i].tokens;
+    }
+  }
+  if (preserveN > 0) {
+    const anchor = lastUserAnchor(messages, covered, config);
+    if (anchor) {
+      const ref = state.messageRefs.byRaw[anchor.id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+  if (config.turnAligned === true && turnAnchorIds) {
+    for (const id of turnAnchorIds) {
+      const ref = state.messageRefs.byRaw[id];
+      if (ref && ref !== "BLOCKED") result.add(ref);
+    }
+  }
+  const msgByRef = /* @__PURE__ */ new Map();
+  for (const m of messages) {
+    const ref = m.id ? state.messageRefs.byRaw[m.id] : void 0;
+    if (ref && ref !== "BLOCKED") msgByRef.set(ref, m);
+  }
+  const callRefByToolCallId = /* @__PURE__ */ new Map();
+  const resultRefByToolCallId = /* @__PURE__ */ new Map();
+  for (const m of messages) {
+    if (!m.id || typeof m.toolCallId !== "string") continue;
+    if (m.text?.startsWith(SUMMARY_HEADER) || covered.has(m.id)) continue;
+    const ref = state.messageRefs.byRaw[m.id];
+    if (!ref || ref === "BLOCKED") continue;
+    if (m.contentType === "tool-call") callRefByToolCallId.set(m.toolCallId, ref);
+    else if (m.contentType === "tool-result") resultRefByToolCallId.set(m.toolCallId, ref);
+  }
+  for (const ref of [...result]) {
+    const m = msgByRef.get(ref);
+    if (!m || typeof m.toolCallId !== "string") continue;
+    if (m.contentType === "tool-call") {
+      const r = resultRefByToolCallId.get(m.toolCallId);
+      if (r) result.add(r);
+    } else if (m.contentType === "tool-result") {
+      const c = callRefByToolCallId.get(m.toolCallId);
+      if (c) result.add(c);
+    }
+  }
+  return result;
+}
+function coveredMessageIdsOf(state) {
+  const covered = /* @__PURE__ */ new Set();
+  for (const block of state.blocks) {
+    if (!block.active) continue;
+    for (const id of block.effectiveMessageIds) covered.add(id);
+  }
+  return covered;
+}
+function recentUserProtectedIds(messages, covered, limit = PROTECTED_USER_MESSAGES, options = {}) {
+  const countTokens = options.countTokens ?? defaultCountTokens;
+  const budget = options.referenceBudgetTokens ?? REFERENCE_BUDGET_TOKENS;
+  const isIndependent = options.isIndependentProtected;
+  const groupsInOrder = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const msg of messages) {
+    if (msg.provenance !== "user") continue;
+    const key = msg.originMessageId ?? msg.id;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, fragments: [] };
+      byKey.set(key, group);
+      groupsInOrder.push(group);
+    }
+    group.fragments.push(msg);
+  }
+  const visibleGroups = groupsInOrder.filter(
+    (g) => g.fragments.some((m) => !covered.has(m.id))
+  );
+  const recentGroups = visibleGroups.slice(-limit);
+  const protectedIds = /* @__PURE__ */ new Set();
+  const latestGroup = recentGroups[recentGroups.length - 1];
+  const referenceCandidates = [];
+  for (let gi = recentGroups.length - 1; gi >= 0; gi--) {
+    const group = recentGroups[gi];
+    const isLatest = group === latestGroup;
+    for (let fi = group.fragments.length - 1; fi >= 0; fi--) {
+      const msg = group.fragments[fi];
+      if (covered.has(msg.id)) continue;
+      const independent = isLatest || isIndependent?.(msg) === true;
+      if (!msg.referenceSegment) {
+        protectedIds.add(msg.id);
+        continue;
+      }
+      if (independent) {
+        protectedIds.add(msg.id);
+        continue;
+      }
+      referenceCandidates.push({
+        id: msg.id,
+        tokens: countTokens(msg.text ?? "")
+      });
+    }
+  }
+  let remaining = budget;
+  let stopped = false;
+  for (const candidate of referenceCandidates) {
+    if (stopped || candidate.tokens > remaining) {
+      stopped = true;
+      continue;
+    }
+    protectedIds.add(candidate.id);
+    remaining -= candidate.tokens;
+  }
+  return protectedIds;
+}
+function computeRecentUserProtectedIds(messages, state, config, countTokens = defaultCountTokens, turnAnchorIds) {
+  const covered = coveredMessageIdsOf(state);
+  const baseRefs = computeBaseProtectedRefs(
+    messages,
+    state,
+    config,
+    countTokens,
+    turnAnchorIds
+  );
+  const recentIds = recentUserProtectedIds(messages, covered, PROTECTED_USER_MESSAGES, {
+    countTokens,
+    isIndependentProtected: (msg) => {
+      const ref = msg.id ? state.messageRefs.byRaw[msg.id] : void 0;
+      return Boolean(ref) && ref !== "BLOCKED" && baseRefs.has(ref) || isMessageProtected(msg, config) || hasUnrecoverableMediaPayload(msg);
+    }
+  });
+  return { baseRefs, recentIds };
 }
 
 export {
@@ -875,7 +1025,6 @@ export {
   collectFailedCompressCallIds,
   COMPRESS_EXCHANGE_KEEP_RECENT,
   collectAgedCompressCallIds,
-  isNeverPreserveRecent,
   matchToolPattern,
   toolPathOf,
   matchToolPath,
@@ -890,6 +1039,6 @@ export {
   hasMediaPayload,
   hasUnrecoverableMediaPayload,
   isPlainTextSystemMessage,
-  recentUserMessageIds
+  computeRecentUserProtectedIds
 };
-//# sourceMappingURL=chunk-6MAWOA2T.js.map
+//# sourceMappingURL=chunk-D5SW7L4F.js.map
