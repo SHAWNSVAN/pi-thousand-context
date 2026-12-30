@@ -16,15 +16,6 @@ export interface ExportOptions {
   full?: boolean;
 }
 
-export interface SessionSummary {
-  id: string;
-  title?: string;
-  label?: string;
-  savedAt?: number;
-  contextTokens?: number;
-  blocks: number;
-}
-
 interface LoadedSession {
   id: string;
   name?: string;
@@ -86,18 +77,6 @@ async function loadAllSessions(sessionDir: string): Promise<LoadedSession[]> {
   }
   sessions.sort((a, b) => latestBlockTime(b.state) - latestBlockTime(a.state));
   return sessions;
-}
-
-export async function listSessions(sessionDir: string): Promise<SessionSummary[]> {
-  const sessions = await loadAllSessions(sessionDir);
-  return sessions.map((s) => ({
-    id: s.id,
-    title: s.title ? truncate(s.title, 120) : undefined,
-    label: s.name,
-    savedAt: latestBlockTime(s.state) || undefined,
-    contextTokens: s.contextTokens || undefined,
-    blocks: s.state.blocks.length,
-  }));
 }
 
 export async function exportSession(selector: string | undefined, opts: ExportOptions, sessionDir: string): Promise<string> {

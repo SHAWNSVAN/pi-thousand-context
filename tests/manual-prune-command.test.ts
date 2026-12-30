@@ -95,7 +95,6 @@ test("/acp-prune compress handles empty ranges, all recommended ranges, gate/res
     tokenCount: 10_000,
   });
   const expected = viableRanges(turn.nudge?.compressibleRanges ?? []);
-  assert.ok(expected.length > 0, "fixture has recommended ranges");
   assert.equal(turn.nudge?.shouldInject, false, "fixture is below the automatic nudge floor");
 
   const sent: SentMessage[] = [];

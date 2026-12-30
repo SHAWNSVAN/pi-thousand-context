@@ -57,7 +57,7 @@ test("loadUserConfig picks up prompts and acknowledgePromptsRisk keys", async ()
   process.env.HOME = tmpDir;
   process.env.USERPROFILE = tmpDir;
   try {
-    const config = await loadUserConfig(tmpDir);
+    const config = await loadUserConfig();
     assert.equal(config.acknowledgePromptsRisk, true, "acknowledgePromptsRisk loaded");
     assert.deepEqual(config.prompts, { compressPhilosophy: "X" }, "prompts loaded");
   } finally {

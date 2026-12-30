@@ -13,5 +13,4 @@ export type NudgeSectionsConfig = Partial<Record<"efficiencyNote" | "emergencyHe
 export declare function sanitizeToolPrompts(raw: unknown): ToolPromptsConfig;
 export declare function sanitizeNudgeSections(raw: unknown): NudgeSectionsConfig;
 export declare function applyToolPromptOverrides<TParams extends TSchema>(def: ToolDefinition<TParams>, overrides?: ToolPromptOverrides): ToolDefinition<TParams>;
-export declare function readToolSurfaceSync(cwd: string): ToolPromptsConfig;
 export declare function sanitizeSurfaceConfig(adapter: AdapterConfig): AdapterConfig;

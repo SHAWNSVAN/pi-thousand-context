@@ -55,10 +55,6 @@ export interface DegenerateRun {
  *  characters is detected like any other. Returns [] for empty input or
  *  minRun < 2 (a "run" shorter than 2 carries no signal). */
 export declare function findDegenerateRuns(text: string, minRun: number): DegenerateRun[];
-/** Collapse every degenerate run in `text` into a short marker that names the
- *  character and its original count. Pure, idempotent, fail-safe. Returns the
- *  input unchanged when there is nothing to collapse. */
-export declare function collapseDegenerateRuns(text: string, minRun: number): string;
 /** Evidence of one rewritten message: which blocks changed and what was collapsed. */
 export interface CollapseEvidence {
     /** Index of the rewritten message in the input array. */

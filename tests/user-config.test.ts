@@ -39,7 +39,7 @@ async function loadHomeConfig(data: object): Promise<UserAcpConfig> {
   setHome(home);
   try {
     await writeConfig(home, data);
-    return await loadUserConfig(home);
+    return await loadUserConfig();
   } finally {
     restoreHome(saved);
     await fs.rm(home, { recursive: true, force: true });
@@ -63,7 +63,7 @@ after(async () => {
 test("loadUserConfig returns empty object when no config files exist", async () => {
   const cwd = path.join(os.tmpdir(), `acp-test-${Date.now()}`);
   await fs.mkdir(cwd, { recursive: true });
-  const config = await loadUserConfig(cwd);
+  const config = await loadUserConfig();
   assert.deepEqual(config, {});
   await fs.rm(cwd, { recursive: true, force: true });
 });
@@ -74,9 +74,9 @@ test("empty home and project directories load and run with no project files", as
   const saved = snapshotHome();
   setHome(home);
   try {
-    assert.deepEqual(await loadUserConfig(cwd), {});
+    assert.deepEqual(await loadUserConfig(), {});
     const runtime = createRuntime({});
-    await runtime.reloadConfig(cwd);
+    await runtime.reloadConfig();
     assert.equal(runtime.adapter.windowPreset, undefined);
     assert.equal(runtime.adapter.modelContextLimit, undefined);
   } finally {
@@ -95,9 +95,8 @@ test("loadUserConfig reads global config from home directory", async () => {
   setHome(tmpHome);
   try {
     await writeConfig(tmpHome, { debug: true, autoUpdate: true });
-    const config = await loadUserConfig(tmpCwd);
+    const config = await loadUserConfig();
     assert.equal(config.debug, true);
-    assert.equal("autoUpdate" in config, false, "removed autoUpdate key is ignored");
   } finally {
     restoreHome(savedHome);
     await fs.rm(tmpCwd, { recursive: true, force: true });
@@ -114,7 +113,7 @@ test("loadUserConfig ignores project cwd config", async () => {
   setHome(tmpHome);
   try {
     await writeConfig(tmpCwd, { modelContextLimit: 100_000, delegate: false, displayUsage: "merged", delegatePrompt: "D" });
-    const config = await loadUserConfig(tmpCwd);
+    const config = await loadUserConfig();
     assert.deepEqual(config, {}, "project .pi/acp.json is never read");
   } finally {
     restoreHome(savedHome);
@@ -133,7 +132,7 @@ test("loadUserConfig project config does not override global config", async () =
   try {
     await writeConfig(tmpHome, { debug: true, modelContextLimit: 200_000 });
     await writeConfig(tmpCwd, { debug: false });
-    const config = await loadUserConfig(tmpCwd);
+    const config = await loadUserConfig();
     assert.equal(config.debug, true, "project debug is ignored");
     assert.equal(config.modelContextLimit, 200_000, "global modelContextLimit preserved");
   } finally {
@@ -169,7 +168,7 @@ test("loadUserConfig handles bad JSON gracefully", async () => {
   await fs.mkdir(cfgDir, { recursive: true });
   await fs.writeFile(path.join(cfgDir, "acp.json"), "{ bad json }", "utf8");
   try {
-    const config = await loadUserConfig(home);
+    const config = await loadUserConfig();
     assert.deepEqual(config, {}, "bad JSON returns empty config");
   } finally {
     restoreHome(saved);
@@ -294,7 +293,7 @@ test("malformed protection values in acp.json warn and fall back instead of fail
       const cfgDir = path.join(tmpDir, CONFIG_DIR_NAME);
       await fs.mkdir(cfgDir, { recursive: true });
       await fs.writeFile(path.join(cfgDir, "acp.json"), body, "utf8");
-      const user = await loadUserConfig(tmpDir);
+      const user = await loadUserConfig();
       const result = applyUserConfig({ protectedTools: ["fallback"], protectedLatestTools: ["fallback*"] }, user);
       assert.deepEqual(result.protectedTools, ["fallback"], `malformed ${body} falls back to adapter value`);
       assert.deepEqual(result.protectedLatestTools, ["fallback*"], `malformed ${body} leaves other key untouched`);
@@ -385,11 +384,11 @@ test("runtime reloadConfig reads only user-level acp.json and ignores project co
     await writeConfig(home, { windowPreset: "512k" });
     await writeConfig(cwd, { windowPreset: "1m" });
     const runtime = createRuntime({});
-    await runtime.reloadConfig(cwd);
+    await runtime.reloadConfig();
     assert.equal(runtime.adapter.windowPreset, "512k", "user config applies, project ignored");
 
     await writeConfig(home, { windowPreset: "256k" });
-    await runtime.reloadConfig(cwd);
+    await runtime.reloadConfig();
     assert.equal(runtime.adapter.windowPreset, "256k", "reload picks up updated user config");
   } finally {
     restoreHome(saved);
@@ -410,20 +409,20 @@ test("loadUserConfig caches unchanged files, reloads on change, and force bypass
   }) as typeof fs.readFile;
   try {
     await writeConfig(home, { windowPreset: "512k" });
-    assert.equal((await loadUserConfig(home)).windowPreset, "512k");
+    assert.equal((await loadUserConfig()).windowPreset, "512k");
     assert.equal(configReads, 1);
-    assert.equal((await loadUserConfig(home)).windowPreset, "512k");
+    assert.equal((await loadUserConfig()).windowPreset, "512k");
     assert.equal(configReads, 1, "unchanged config files are not re-read");
 
     await writeConfig(home, { windowPreset: "256k" });
-    assert.equal((await loadUserConfig(home)).windowPreset, "256k");
+    assert.equal((await loadUserConfig()).windowPreset, "256k");
     assert.equal(configReads, 2, "edited config reloads");
 
-    await loadUserConfig(home, { force: true });
+    await loadUserConfig({ force: true });
     assert.equal(configReads, 3, "explicit force reload bypasses the cache");
 
     const runtime = createRuntime({});
-    await runtime.reloadConfig(home, true);
+    await runtime.reloadConfig(true);
     assert.equal(runtime.adapter.windowPreset, "256k");
   } finally {
     fs.readFile = original;

@@ -6,6 +6,7 @@ Only this fork's changes. Earlier history:
 ## 0.1.8
 
 - feat: `/acp-prune compress` manually compresses all current kernel-recommended ranges in one turn through the existing `compress` tool and unprompted gate, reporting success, missing ranges, or refusal from the actual tool result without retrying.
+- fix: `acp.json` `toolPrompts` entries for `acp_cache` are no longer dropped.
 
 ## Earlier changes
 

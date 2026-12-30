@@ -1,11 +1,8 @@
 import { Type, type Static } from "typebox";
 import {
-  convertToLlm,
   type AgentToolResult,
-  type ExtensionAPI,
   type ExtensionContext,
   type ToolDefinition,
-  type ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import type { AcpRuntime } from "./runtime.js";
@@ -52,7 +49,7 @@ function compressDescription(): string {
   return "Replace older conversation ranges with detailed summaries you write. Single range: compress({ content: [{ startId, endId, summary }] }). Batch: compress({ content: [{ topic, startId, endId, summary }, ...] }) — each entry gets its own summary.";
 }
 
-export function makeCompressTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides, pi?: ExtensionAPI): ToolDefinition<typeof CompressParams> {
+export function makeCompressTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides): ToolDefinition<typeof CompressParams> {
   const tool = applyToolPromptOverrides({
     name: "compress",
     label: "Compress",

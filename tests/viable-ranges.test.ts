@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { VIABLE_RANGE_MIN_TOKENS, viableRanges } from "acp-kernel";
+import { viableRanges } from "acp-kernel";
 import { buildStatusReport, createCore, createInitialState } from "acp-kernel";
 import { resolveConfig } from "../src/config.js";
 
@@ -13,7 +13,6 @@ test("viableRanges drops fragmented ranges below the floor", () => {
   ];
   const kept = viableRanges(ranges);
   assert.deepEqual(kept.map((r) => r.tokens), [1_000, 4_700]);
-  assert.equal(VIABLE_RANGE_MIN_TOKENS, 200);
   assert.deepEqual(viableRanges([]), []);
 });
 

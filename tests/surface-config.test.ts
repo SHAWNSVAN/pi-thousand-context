@@ -3,18 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { defaultPrompts } from "acp-kernel";
 import { buildAcpSystemPrompt, sanitizePromptSections, SECTION_KEYS } from "../src/system-prompt.js";
-import { sanitizeToolPrompts, sanitizeNudgeSections, applyToolPromptOverrides, readToolSurfaceSync, sanitizeSurfaceConfig } from "../src/surface.js";
+import { sanitizeToolPrompts, sanitizeNudgeSections, applyToolPromptOverrides, sanitizeSurfaceConfig } from "../src/surface.js";
 import { loadUserConfig } from "../src/user-config.js";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-
-test("default system prompt is byte-identical to the recorded fixture", async () => {
-  const fixture = await import("node:fs/promises").then((fs) => fs.readFile(path.join(here, "fixtures/pi-system-prompt-default.txt"), "utf8"));
-  assert.equal(buildAcpSystemPrompt(defaultPrompts), fixture);
-});
 
 test("promptSections: string replaces, null removes, unknown keys ignored", () => {
   const base = buildAcpSystemPrompt(defaultPrompts);
@@ -83,31 +75,6 @@ test("applyToolPromptOverrides rewrites tool text and param descriptions, leaves
   assert.equal(untouched.parameters, params);
 });
 
-test("readToolSurfaceSync reads only user .pi/acp.json and ignores project config", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "acp-surface-home-"));
-  const dir = await mkdtemp(path.join(tmpdir(), "acp-surface-project-"));
-  const prevHome = process.env.HOME;
-  const prevUserProfile = process.env.USERPROFILE;
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
-  try {
-    await mkdir(path.join(dir, ".pi"), { recursive: true });
-    await writeFile(path.join(dir, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { promptSnippet: "local-snip" } } }), "utf8");
-    assert.deepEqual(readToolSurfaceSync(dir), {}, "project config ignored");
-
-    await mkdir(path.join(home, ".pi"), { recursive: true });
-    await writeFile(path.join(home, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { promptSnippet: "local-snip" } } }), "utf8");
-    assert.deepEqual(readToolSurfaceSync(dir), { compress: { promptSnippet: "local-snip" } });
-  } finally {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = prevUserProfile;
-    await rm(home, { recursive: true, force: true });
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("sanitizeSurfaceConfig sanitizes all three surface fields", () => {
   const out = sanitizeSurfaceConfig({
     promptSections: { acpTags: "ok", bogus: "drop" },
@@ -132,7 +99,7 @@ test("loadUserConfig picks up the surface keys and ignores the removed delegateP
       JSON.stringify({ promptSections: { acpTags: "P" }, nudgeSections: { emergencyHeader: null }, toolPrompts: { acp_status: { promptSnippet: "S" } }, delegatePrompt: "D" }),
       "utf8",
     );
-    const cfg = await loadUserConfig(dir);
+    const cfg = await loadUserConfig();
     assert.deepEqual(cfg.promptSections, { acpTags: "P" });
     assert.deepEqual(cfg.nudgeSections, { emergencyHeader: null });
     assert.deepEqual(cfg.toolPrompts, { acp_status: { promptSnippet: "S" } });

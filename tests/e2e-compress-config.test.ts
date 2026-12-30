@@ -57,11 +57,11 @@ async function withConfigDir(json: unknown, fn: (cwd: string) => Promise<void>):
 
 test("e2e compress config: acp.json provider/model overrides take effect through the real pipeline", async () => {
     await withConfigDir(ACP_JSON, async (cwd) => {
-        const user = await loadUserConfig(cwd);
+        const user = await loadUserConfig();
         assert.ok(user.compress, "acp.json compress block loaded from disk");
 
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
 
         const sonnet = runtime.configFor(ctxFor("anthropic", "claude-sonnet-4-5", 200_000));
         assert.equal(sonnet.nudge.maxContextLimitPct, 0.7, "model-level maxContextLimit 70% reaches the kernel");
@@ -84,7 +84,7 @@ test("e2e compress config: acp.json provider/model overrides take effect through
 test("e2e compress config: a single runtime resolves differently per model (proves per-turn, not static)", async () => {
     await withConfigDir(ACP_JSON, async (cwd) => {
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
         const sonnet = runtime.configFor(ctxFor("anthropic", "claude-sonnet-4-5", 200_000));
         const haiku = runtime.configFor(ctxFor("anthropic", "claude-haiku", 200_000));
         const openai = runtime.configFor(ctxFor("openai", "gpt-4o", 200_000));
@@ -95,10 +95,10 @@ test("e2e compress config: a single runtime resolves differently per model (prov
 
 test("e2e compress config: without a config file the kernel defaults apply", async () => {
     await withConfigDir(undefined, async (cwd) => {
-        const user = await loadUserConfig(cwd);
+        const user = await loadUserConfig();
         assert.deepEqual(user, {}, "no acp.json anywhere (HOME + cwd) → empty user config");
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
         const cfg = runtime.configFor(ctxFor("anthropic", "claude-sonnet-4-5", 200_000));
         assert.equal(cfg.nudge.maxContextLimitPct, 0.75, "kernel default maxContextLimitPct");
         assert.equal(cfg.nudge.emergencyThresholdPct, 0.95, "kernel default emergencyThresholdPct");
@@ -128,7 +128,7 @@ function compressibleMessages(): CoreMessage[] {
 test("e2e compress config: a 2w limit fires the compress nudge at 2w tokens; a 100w limit does not", async () => {
     await withConfigDir(ACP_JSON, async (cwd) => {
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
         const tokenCount = 20_000;
 
         const small = runtime.configFor(ctxFor("openai", "gpt-4o", 20_000));

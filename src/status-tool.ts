@@ -59,7 +59,7 @@ async function handleStatus(args: StatusArgs, runtime: AcpRuntime, ctx: Extensio
   const processed = turn.messages;
 
   const modelInfo = ctx.model as { provider?: string; id?: string } | undefined;
-  const meta = resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), modelInfo?.provider, modelInfo?.id);
+  const meta = resolveSurfaceMeta(runtime.adapter, modelInfo?.provider, modelInfo?.id);
 
   const base = buildStatusReport(turn.state, processed, defaultCountTokens, {
     scope: args.scope,

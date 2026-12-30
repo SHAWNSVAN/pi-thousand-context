@@ -7,7 +7,6 @@ import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_DEGENERATION_GUARD,
   collapseAssistantDegeneration,
-  collapseDegenerateRuns,
   degenerationNotice,
   findDegenerateRuns,
   lastAssistantRuns,
@@ -88,7 +87,6 @@ test("find: empty input / minRun < 2 → no runs", () => {
 test("pre-screen: large clean block takes the fast path and stays clean", () => {
   const s = "abcdefghij".repeat(20_000); // 200k chars, longest run = 1
   assert.deepEqual(findDegenerateRuns(s, 200), []);
-  assert.equal(collapseDegenerateRuns(s, 200), s, "clean input returned unchanged");
 });
 
 test("pre-screen: sub-threshold runs scattered through a large block stay undetected", () => {
@@ -102,47 +100,6 @@ test("pre-screen: astral and line-terminator runs still detected through the fas
   assert.equal(findDegenerateRuns("🚀".repeat(250), 200).length, 1, "/u keeps surrogate pairs whole");
   assert.equal(findDegenerateRuns("\n".repeat(300), 200).length, 1, "/s matches line terminators");
   assert.equal(findDegenerateRuns("\u0000".repeat(200), 200).length, 1, "/s matches NUL");
-});
-
-// ---------- collapseDegenerateRuns ----------
-
-test("collapse: no-op returns input unchanged when clean", () => {
-  const s = "normal text with --- hrules and some 「【」 emphasis";
-  assert.equal(collapseDegenerateRuns(s, 200), s);
-});
-
-test("collapse: replaces the run with a short marker, keeps surroundings", () => {
-  const s = "prefix " + "【".repeat(4655) + " suffix";
-  const out = collapseDegenerateRuns(s, 200);
-  assert.ok(out.startsWith("prefix 【【【"), `marker keeps up to 3 copies: ${out.slice(0, 20)}`);
-  assert.ok(out.endsWith(" suffix"));
-  assert.ok(out.includes("[4655× identical chars cut — degenerate repeat]"));
-  assert.ok(!out.includes("【".repeat(4)), "no long run survives");
-  assert.ok(out.length < 100, `marker is compact (${out.length} chars vs 4700 original)`);
-});
-
-test("collapse: idempotent — collapsing twice yields the same result", () => {
-  const s = "a" + "【".repeat(4655) + "b" + "\n".repeat(300) + "c";
-  const once = collapseDegenerateRuns(s, 200);
-  assert.equal(collapseDegenerateRuns(once, 200), once);
-});
-
-test("collapse: idempotent at the minimum threshold (marker is re-scan safe)", () => {
-  const s = "z" + "q".repeat(10) + "w";
-  const once = collapseDegenerateRuns(s, 8);
-  assert.equal(collapseDegenerateRuns(once, 8), once);
-});
-
-test("collapse: whitespace runs are handled like any other character", () => {
-  const out = collapseDegenerateRuns("head\n" + "\n".repeat(499) + "tail", 200);
-  assert.ok(out.includes("[500× identical chars cut — degenerate repeat]"));
-  assert.ok(!out.includes("\n".repeat(4)), "no long newline run survives");
-});
-
-test("collapse: control-char runs collapse without throwing", () => {
-  const out = collapseDegenerateRuns("\u0000".repeat(201), 200);
-  assert.ok(out.includes("[201× identical chars cut — degenerate repeat]"));
-  assert.ok(!out.includes("\u0000".repeat(4)));
 });
 
 // ---------- collapseAssistantDegeneration ----------

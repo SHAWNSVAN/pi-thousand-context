@@ -24,12 +24,8 @@ export function defaultPackSources(): PackSource[] {
   return [createDirPackSource("user", userConfigPath(homedir(), "acp", "packs")), builtinSource];
 }
 
-export function packResolver(cwd: string): PackResolver {
+export function packResolver(): PackResolver {
   return createPackResolver(defaultPackSources());
-}
-
-export function discoverPack(name: string, cwd: string): Pack | null {
-  return packResolver(cwd).resolve(name);
 }
 
 export function resolvePackName(adapter: AdapterConfig, provider?: string, modelId?: string): string {
@@ -39,14 +35,13 @@ export function resolvePackName(adapter: AdapterConfig, provider?: string, model
 
 export function resolveActivePack(
   adapter: AdapterConfig,
-  cwd: string,
   provider?: string,
   modelId?: string,
   resolver?: PackResolver,
 ): Pack {
   const name = resolvePackName(adapter, provider, modelId);
   if (name === "default") return defaultPack;
-  const r = resolver ?? packResolver(cwd);
+  const r = resolver ?? packResolver();
   return r.resolve(name) ?? defaultPack;
 }
 
@@ -78,18 +73,17 @@ export function surfaceMetaOf(pack: Pack, requested: string): SurfaceMeta {
  *  renders what the host declares about the active surface. */
 export function resolveSurfaceMeta(
   adapter: AdapterConfig,
-  cwd: string,
   provider?: string,
   modelId?: string,
   resolver?: PackResolver,
 ): SurfaceMeta {
   return surfaceMetaOf(
-    resolveActivePack(adapter, cwd, provider, modelId, resolver),
+    resolveActivePack(adapter, provider, modelId, resolver),
     resolvePackName(adapter, provider, modelId),
   );
 }
 
-const ACP_TOOLS: ReadonlySet<string> = new Set(["compress", "decompress", "search_context", "acp_status"]);
+const ACP_TOOLS: ReadonlySet<string> = new Set(["compress", "decompress", "search_context", "acp_status", "acp_cache"]);
 
 export interface PiToolExtras {
   promptSnippet?: string;
@@ -200,7 +194,7 @@ export function mergeSurface(pack: Pack | null, inline: InlineSurface): MergedSu
   };
 }
 
-export function readToolSurfaceWithPacks(cwd: string): ToolPromptsConfig {
+export function readToolSurfaceWithPacks(): ToolPromptsConfig {
   let inline: ToolPromptsConfig = {};
   let packName = "default";
   for (const file of acpJsonFiles()) {
@@ -218,6 +212,6 @@ export function readToolSurfaceWithPacks(cwd: string): ToolPromptsConfig {
       // missing file or bad JSON — keep prior
     }
   }
-  const pack = packName === "default" || !isValidPackName(packName) ? null : packResolver(cwd).resolve(packName);
+  const pack = packName === "default" || !isValidPackName(packName) ? null : packResolver().resolve(packName);
   return mergeToolPrompts(packToolPrompts(pack), inline);
 }

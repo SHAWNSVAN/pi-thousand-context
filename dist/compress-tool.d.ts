@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import type { AcpRuntime } from "./runtime.js";
 import { type ToolPromptOverrides } from "./surface.js";
@@ -21,7 +21,7 @@ declare const CompressParams: Type.TObject<{
     summaryMaxChars: Type.TOptional<Type.TNumber>;
 }>;
 type CompressArgs = Static<typeof CompressParams>;
-export declare function makeCompressTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides, pi?: ExtensionAPI): ToolDefinition<typeof CompressParams>;
+export declare function makeCompressTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides): ToolDefinition<typeof CompressParams>;
 type RangeEntry = Static<typeof RangeSpec>;
 /** Persisted in the compress toolResult's `details` (never sent to the model).
  *  `acpFolded` records exactly what was folded (incl. refolds whose endpoints

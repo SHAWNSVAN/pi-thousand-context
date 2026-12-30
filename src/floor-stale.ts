@@ -87,15 +87,6 @@ export function measuredHostTokens(
   return tokens > 0 && hostUsageMeasured(entries) ? tokens : 0;
 }
 
-/** True when the last valid assistant usage anchor comes strictly BEFORE the
- *  last successful compress toolResult — the host's provider-usage number
- *  still reflects the pre-compression request. Failed/no-op compresses don't
- *  count (nothing was reclaimed). */
-export function usageAnchorPredatesCompression(entries: AnchorEntry[]): boolean {
-  const scan = scanEntries(entries);
-  return scan.lastCompressIdx > scan.lastUsageIdx;
-}
-
 export interface AnchorStaleness {
   // anchor still reflects the pre-compression request
   predates: boolean;

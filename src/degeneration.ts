@@ -146,14 +146,6 @@ function applyRuns(text: string, runs: DegenerateRun[], minRun: number): string 
   return out;
 }
 
-/** Collapse every degenerate run in `text` into a short marker that names the
- *  character and its original count. Pure, idempotent, fail-safe. Returns the
- *  input unchanged when there is nothing to collapse. */
-export function collapseDegenerateRuns(text: string, minRun: number): string {
-  const runs = findDegenerateRuns(text, minRun);
-  return runs.length > 0 ? applyRuns(text, runs, minRun) : text;
-}
-
 /** Evidence of one rewritten message: which blocks changed and what was collapsed. */
 export interface CollapseEvidence {
   /** Index of the rewritten message in the input array. */

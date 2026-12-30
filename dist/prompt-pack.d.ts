@@ -7,10 +7,9 @@ export { builtinSource, createDirPackSource, createPackResolver, defaultPack, is
 export type { Pack, PackResolver, PackSource, PackSurface, PromptPackFile };
 /** User-level packs then builtins; project-local packs are ignored. */
 export declare function defaultPackSources(): PackSource[];
-export declare function packResolver(cwd: string): PackResolver;
-export declare function discoverPack(name: string, cwd: string): Pack | null;
+export declare function packResolver(): PackResolver;
 export declare function resolvePackName(adapter: AdapterConfig, provider?: string, modelId?: string): string;
-export declare function resolveActivePack(adapter: AdapterConfig, cwd: string, provider?: string, modelId?: string, resolver?: PackResolver): Pack;
+export declare function resolveActivePack(adapter: AdapterConfig, provider?: string, modelId?: string, resolver?: PackResolver): Pack;
 export interface SurfaceMeta {
     pack: string;
     packVersion?: string;
@@ -22,7 +21,7 @@ export declare function surfaceMetaOf(pack: Pack, requested: string): SurfaceMet
 /** Host-declared surface facts for the kernel's status reports (acp-kernel
  *  StatusReportMeta). Which pack is active is host policy — the kernel only
  *  renders what the host declares about the active surface. */
-export declare function resolveSurfaceMeta(adapter: AdapterConfig, cwd: string, provider?: string, modelId?: string, resolver?: PackResolver): SurfaceMeta;
+export declare function resolveSurfaceMeta(adapter: AdapterConfig, provider?: string, modelId?: string, resolver?: PackResolver): SurfaceMeta;
 export interface PiToolExtras {
     promptSnippet?: string;
     promptGuidelines?: string[];
@@ -51,4 +50,4 @@ export interface MergedSurface {
     toolPrompts: ToolPromptsConfig;
 }
 export declare function mergeSurface(pack: Pack | null, inline: InlineSurface): MergedSurface;
-export declare function readToolSurfaceWithPacks(cwd: string): ToolPromptsConfig;
+export declare function readToolSurfaceWithPacks(): ToolPromptsConfig;

@@ -32,11 +32,6 @@ export declare function hostUsageMeasured(entries: AnchorEntry[]): boolean;
 export declare function measuredHostTokens(usage: {
     tokens?: number | null;
 } | null | undefined, entries: AnchorEntry[]): number;
-/** True when the last valid assistant usage anchor comes strictly BEFORE the
- *  last successful compress toolResult — the host's provider-usage number
- *  still reflects the pre-compression request. Failed/no-op compresses don't
- *  count (nothing was reclaimed). */
-export declare function usageAnchorPredatesCompression(entries: AnchorEntry[]): boolean;
 export interface AnchorStaleness {
     predates: boolean;
     netReclaimed: number;

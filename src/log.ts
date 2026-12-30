@@ -64,9 +64,6 @@ function writeLine(level: string, scope: string, fields: Record<string, unknown>
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 
-export function closeLogStream(): void {
-}
-
 export function logError(scope: string, fields: Record<string, unknown>): void {
   writeLine("error", scope, fields);
 }
@@ -99,14 +96,5 @@ export const debug = {
   },
   event(scope: string, fields: Record<string, unknown>): void {
     if (debugOn()) writeLine("debug", scope, fields);
-  },
-};
-
-export const logger = {
-  error: logError,
-  warn: logWarn,
-  info: logInfo,
-  debug(scope: string, fields: Record<string, unknown>): void {
-    debug.event(scope, fields);
   },
 };

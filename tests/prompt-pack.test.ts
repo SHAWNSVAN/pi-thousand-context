@@ -10,7 +10,6 @@ import { buildAcpSystemPrompt, SECTION_KEYS } from "../src/system-prompt.js";
 import { leanPack, resolveSurfaceMeta } from "../src/prompt-pack.js";
 import {
   isValidPackName,
-  discoverPack,
   resolvePackName,
   resolveActivePack,
   piAdapterSurface,
@@ -134,27 +133,27 @@ test("resolveActivePack: default pack for no selection; user file discovered; us
   const savedHome = snapshotHome();
   setHome(dir);
   try {
-    assert.equal(resolveActivePack(adapter(), dir).name, "default");
-    assert.deepEqual(resolveActivePack(adapter(), dir).surface, {});
-    assert.equal(resolveActivePack(adapter({ promptPack: "default" }), dir).name, "default");
-    assert.equal(resolveActivePack(adapter({ promptPack: "lean" }), dir).name, "lean");
-    assert.equal(resolveActivePack(adapter({ promptPack: "lean" }), dir).source, "builtin:lean");
+    assert.equal(resolveActivePack(adapter()).name, "default");
+    assert.deepEqual(resolveActivePack(adapter()).surface, {});
+    assert.equal(resolveActivePack(adapter({ promptPack: "default" })).name, "default");
+    assert.equal(resolveActivePack(adapter({ promptPack: "lean" })).name, "lean");
+    assert.equal(resolveActivePack(adapter({ promptPack: "lean" })).source, "builtin:lean");
 
     await mkdir(path.join(dir, ".pi/acp/packs"), { recursive: true });
     await writeFile(path.join(dir, ".pi/acp/packs/my-pack.json"), JSON.stringify({ name: "my-pack", promptSections: { acpTags: "PROJECT PACK" } }), "utf8");
-    const found = resolveActivePack(adapter({ promptPack: "my-pack" }), dir);
+    const found = resolveActivePack(adapter({ promptPack: "my-pack" }));
     assert.equal(found?.name, "my-pack");
     assert.match(found.source, /^file:.*my-pack\.json$/);
 
     await writeFile(path.join(dir, ".pi/acp/packs/alias.json"), JSON.stringify({ name: "inner-name" }), "utf8");
-    assert.equal(packResolver(dir).resolve("alias")?.name, "alias");
-    assert.equal(packResolver(dir).resolve("inner-name"), null);
+    assert.equal(packResolver().resolve("alias")?.name, "alias");
+    assert.equal(packResolver().resolve("inner-name"), null);
 
     await writeFile(path.join(dir, ".pi/acp/packs/lean.json"), JSON.stringify({ name: "lean", promptSections: { acpTags: "SHADOW LEAN" } }), "utf8");
-    const shadow = resolveActivePack(adapter({ promptPack: "lean" }), dir);
+    const shadow = resolveActivePack(adapter({ promptPack: "lean" }));
     assert.equal((shadow?.surface.promptSections as Record<string, unknown>)?.acpTags, "SHADOW LEAN");
 
-    assert.equal(resolveActivePack(adapter({ promptPack: "no-such-pack" }), dir).name, "default");
+    assert.equal(resolveActivePack(adapter({ promptPack: "no-such-pack" })).name, "default");
   } finally {
     restoreHome(savedHome);
     await rm(dir, { recursive: true, force: true });
@@ -169,12 +168,12 @@ test("project .pi/acp/packs is ignored; user-level packs still load", async () =
   try {
     await mkdir(path.join(project, ".pi/acp/packs"), { recursive: true });
     await writeFile(path.join(project, ".pi/acp/packs/project-pack.json"), JSON.stringify({ name: "project-pack" }), "utf8");
-    assert.equal(resolveActivePack(adapter({ promptPack: "project-pack" }), project).name, "default");
-    assert.equal(packResolver(project).resolve("project-pack"), null);
+    assert.equal(resolveActivePack(adapter({ promptPack: "project-pack" })).name, "default");
+    assert.equal(packResolver().resolve("project-pack"), null);
 
     await mkdir(path.join(home, ".pi/acp/packs"), { recursive: true });
     await writeFile(path.join(home, ".pi/acp/packs/user-pack.json"), JSON.stringify({ name: "user-pack" }), "utf8");
-    assert.equal(resolveActivePack(adapter({ promptPack: "user-pack" }), project).name, "user-pack");
+    assert.equal(resolveActivePack(adapter({ promptPack: "user-pack" })).name, "user-pack");
   } finally {
     restoreHome(savedHome);
     await rm(home, { recursive: true, force: true });
@@ -182,12 +181,11 @@ test("project .pi/acp/packs is ignored; user-level packs still load", async () =
   }
 });
 
-test("discoverPack rejects path traversal names", () => {
+test("isValidPackName rejects path traversal names", () => {
   assert.equal(isValidPackName("../etc"), false);
   assert.equal(isValidPackName("a/b"), false);
   assert.equal(isValidPackName(".."), false);
   assert.equal(isValidPackName("my-pack.v2"), true);
-  assert.equal(discoverPack("../etc", process.cwd()), null);
 });
 
 test("mergeSurface: inline wins per field, pack fills the rest", () => {
@@ -273,7 +271,7 @@ test("readToolSurfaceWithPacks applies base pack under inline (per-field, per-pa
       }),
       "utf8",
     );
-    const out = readToolSurfaceWithPacks(dir);
+    const out = readToolSurfaceWithPacks();
     assert.equal(out.compress?.promptSnippet, "inline-snip");
     assert.equal(out.compress?.description, "Replace consumed conversation ranges with self-contained summaries using mNNNNN or bN refs; batch multiple ranges into ONE call (a single string may hold every range).");
     // Kernel 0.0.228 lean pack describes only the string `content` param;
@@ -301,12 +299,12 @@ test("readToolSurfaceWithPacks: home config fills, cwd config ignored", async ()
     await writeFile(path.join(home, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { promptSnippet: "home-snip", description: "HOME DESC" } } }), "utf8");
     await mkdir(path.join(dir, ".pi"), { recursive: true });
     await writeFile(path.join(dir, ".pi/acp.json"), JSON.stringify({ compress: { promptPack: "default" } }), "utf8");
-    let out = readToolSurfaceWithPacks(dir);
+    let out = readToolSurfaceWithPacks();
     assert.equal(out.compress?.promptSnippet, "home-snip");
     assert.equal(out.compress?.description, "HOME DESC");
 
     await writeFile(path.join(dir, ".pi/acp.json"), JSON.stringify({ toolPrompts: { compress: { description: "CWD DESC" } } }), "utf8");
-    out = readToolSurfaceWithPacks(dir);
+    out = readToolSurfaceWithPacks();
     assert.equal(out.compress?.description, "HOME DESC", "project acp.json is ignored");
     assert.equal(out.compress?.promptSnippet, "home-snip");
   } finally {
@@ -391,7 +389,7 @@ test("custom PackSource prepended to the chain wins over files and builtins (ins
     assert.equal(resolver.resolve("team-pack")?.source, "managed:team-pack");
     assert.equal(resolver.resolve("nope"), null);
     assert.equal((resolver.resolve("lean")?.surface.promptSections as Record<string, unknown>)?.acpTags, "FILE LEAN");
-    assert.equal(packResolver(dir).resolve("team-pack"), null);
+    assert.equal(packResolver().resolve("team-pack"), null);
 
     const names = resolver.listPacks().map((p) => `${p.name}@${p.source}`);
     assert.ok(names.some((n) => n.startsWith("team-pack@managed:")));
@@ -464,7 +462,7 @@ test("dir source list() survives missing directory; builtin source lists default
 
 test("resolveSurfaceMeta reports default when no pack is selected", async () => {
   const adapter = {} satisfies AdapterConfig;
-  const meta = resolveSurfaceMeta(adapter, tmpdir());
+  const meta = resolveSurfaceMeta(adapter);
   assert.equal(meta.pack, "default");
   assert.equal(meta.host.startsWith("billion-context-pi "), true);
 });
@@ -481,7 +479,7 @@ test("resolveSurfaceMeta names a resolvable user pack and its version", async ()
       "utf8",
     );
     const adapter = { compress: { promptPack: "versioned" } } satisfies AdapterConfig;
-    const meta = resolveSurfaceMeta(adapter, dir);
+    const meta = resolveSurfaceMeta(adapter);
     assert.equal(meta.pack, "versioned");
     assert.equal(meta.packVersion, "2.1.0");
   } finally {
@@ -492,6 +490,6 @@ test("resolveSurfaceMeta names a resolvable user pack and its version", async ()
 
 test("resolveSurfaceMeta falls back to default for an unknown pack name", () => {
   const adapter = { compress: { promptPack: "no-such-pack-xyz" } } satisfies AdapterConfig;
-  const meta = resolveSurfaceMeta(adapter, tmpdir());
+  const meta = resolveSurfaceMeta(adapter);
   assert.equal(meta.pack, "default");
 });

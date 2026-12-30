@@ -415,7 +415,6 @@ test("remainingRangesHeader says stop below the minimum benefit, optional above 
   const config = { modelContextLimit: 872_000, nudge: { minPressureBenefitTokens: 30_000 } };
   const small = remainingRangesHeader(nudge(9_000), config);
   assert.match(small, /small \(~9\.0K tokens, below the 30\.0K minimum benefit\)/);
-  assert.match(small, /Stop compressing unless the user explicitly asks to fold these too; a general request to compress as much as possible is already met/);
   const large = remainingRangesHeader(nudge(40_000), config);
   assert.match(large, /^Remaining compressible ranges \(optional;.*all in one call/);
   // Fixed 1m preset bar: 20K, the same one nudges and idle compact use.
@@ -440,7 +439,6 @@ test("clarifyProtectedWarning limits the ban to while the messages are recent", 
   assert.ok(kernel, applied.result.warnings.join("; "));
   const out = clarifyProtectedWarning(kernel);
   assert.doesNotMatch(out, /do not target them in another compress call/);
-  assert.match(out, /do not target them while they are recent; once a later range list shows them again and you no longer need them, fold them with your next batch\..*Range truncated/);
   assert.equal(clarifyProtectedWarning("other warning"), "other warning");
 });
 

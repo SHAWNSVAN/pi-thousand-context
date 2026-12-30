@@ -56,7 +56,7 @@ function claudeFoldAnchorOn(runtime: AcpRuntime, ctx: ExtensionContext): FoldAnc
 import { wireToolGuardrails } from "./tool-guardrails.js";
 import { wireIdleCompact, type IdleCompactHandle } from "./idle-compact.js";
 import { makeConfigCommand } from "./config-panel.js";
-import { debug, logError, logInfo, logWarn, logThrow, closeLogStream } from "./log.js";
+import { debug, logInfo, logWarn, logThrow } from "./log.js";
 import { collectCoveredMessageIds, estimateTokens, measureTurnInputs, sentViewTokenCount, sentViewMeterMatches, adoptedViewTokens, blockSignature, historyCanary } from "./tokens.js";
 import { lastTurnBoundaryId, lastTurnBoundaryIndex } from "./turn-boundary.js";
 import {
@@ -81,7 +81,7 @@ export function createAcpExtension(adapter: AdapterConfig = {}): ExtensionFactor
       console.log("[bcp] disabled: BILLION_CONTEXT_PROXY detected — proxy handles compression");
       return;
     }
-    if (adapter.enabled === false || userConfigDisabled(process.cwd())) {
+    if (adapter.enabled === false || userConfigDisabled()) {
       console.log("[bcp] disabled: enabled=false — ACP tools and system prompt off; Pi's native context management is in control");
       return;
     }
@@ -141,8 +141,8 @@ export function createAcpExtension(adapter: AdapterConfig = {}): ExtensionFactor
     wireToolGuardrails(pi, runtime);
     wireOverflowSelfHeal(pi, runtime);
     wireThrottleRetry(pi, runtime);
-    const toolSurface = readToolSurfaceWithPacks(process.cwd());
-    pi.registerTool(makeCompressTool(runtime, toolSurface.compress, pi));
+    const toolSurface = readToolSurfaceWithPacks();
+    pi.registerTool(makeCompressTool(runtime, toolSurface.compress));
     pi.registerTool(makeDecompressTool(runtime, toolSurface.decompress));
     pi.registerTool(makeSearchTool(runtime, toolSurface.search_context));
     pi.registerTool(makeStatusTool(runtime, toolSurface.acp_status));
@@ -164,7 +164,7 @@ export default createAcpExtension();
 // small to handle ACP). Only the user-level acp.json is read; only a literal
 // enabled:true/false counts; missing files mean "not disabled", while bad
 // files are repaired when possible and otherwise warned about loudly (#467).
-function userConfigDisabled(cwd: string): boolean {
+function userConfigDisabled(): boolean {
   let disabled: boolean | undefined;
   for (const file of acpJsonFiles()) {
     let text: string;
@@ -220,7 +220,7 @@ function wireSessionLifecycle(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
     const modelInfo = ctx.model as { id?: string; contextWindow?: number; api?: string } | undefined;
     logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: typeof CURRENT_VERSION !== "undefined" ? CURRENT_VERSION : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
-      await runtime.reloadConfig(ctx.cwd, true);
+      await runtime.reloadConfig(true);
     } catch (e) {
       logThrow("config", e, { sid, phase: "session_start" });
     }
@@ -243,7 +243,6 @@ function wireSessionLifecycle(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
     const sid = ctx.sessionManager.getSessionId();
     forgetFoldAnchor(sid);
     runtime.releaseSession(sid);
-    closeLogStream();
   });
 }
 
@@ -306,7 +305,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
     const sid = ctx.sessionManager.getSessionId();
     const release = await runtime.acquireLock(sid);
     try {
-      await runtime.reloadConfig(ctx.cwd);
+      await runtime.reloadConfig();
       const modelId = (ctx.model as { id?: string } | undefined)?.id ?? "default";
       const { state, coreMessages, entries } = await runtime.stateFor(ctx);
       // Prefix-shape snapshot for cache-miss attribution (diagnostics only,
@@ -321,7 +320,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
         }));
       } catch { /* attribution is optional */ }
       const measurement = measureTurnInputs(runtime, ctx, { state, coreMessages, entries });
-      const { config, fullWindow, systemPromptTokens, imageTokens, fixedTokens, sentTokens, realUsage, realPromptTokens, predates, hostFloor } = measurement;
+      const { config, fullWindow, imageTokens, fixedTokens, sentTokens, realUsage, realPromptTokens, predates, hostFloor } = measurement;
       const ov = runtime.overflowFor(sid);
       // Self-heal (armed): after an overflow, force this turn's usage to >=95%
       // so the kernel's emergency nudge + tool-result truncate fire immediately,
@@ -795,9 +794,8 @@ function wireSystemPrompt(pi: ExtensionAPI, runtime: AcpRuntime): void {
     // Stood down for the proxy: don't inject the ACP system prompt.
     if (runtime.refused) return;
     const m = ctx?.model as { provider?: string; id?: string } | undefined;
-    const cwd = ctx?.cwd ?? process.cwd();
     const requested = resolvePackName(runtime.adapter, m?.provider, m?.id);
-    const activePack = resolveActivePack(runtime.adapter, cwd, m?.provider, m?.id);
+    const activePack = resolveActivePack(runtime.adapter, m?.provider, m?.id);
     const merged = mergeSurface(activePack, runtime.adapter);
     // Audit stamp (#431 forensics): record the effective pack for this
     // session; persisted into the sidecar on the next state save.
@@ -840,8 +838,7 @@ function wireSystemPrompt(pi: ExtensionAPI, runtime: AcpRuntime): void {
 
 function activeNudgeSections(runtime: AcpRuntime, ctx?: ExtensionContext): NudgeSectionsConfig {
   const m = ctx?.model as { provider?: string; id?: string } | undefined;
-  const cwd = ctx?.cwd ?? process.cwd();
-  const pack = resolveActivePack(runtime.adapter, cwd, m?.provider, m?.id);
+  const pack = resolveActivePack(runtime.adapter, m?.provider, m?.id);
   return mergeSurface(pack, runtime.adapter).nudgeSections;
 }
 

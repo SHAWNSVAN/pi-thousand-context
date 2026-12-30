@@ -51,10 +51,6 @@ export function markOffBranchBlocks(state: CompressionState, blockIds: readonly 
   else marks.delete(state);
 }
 
-export function offBranchBlocksOf(state: CompressionState): ReadonlySet<string> | undefined {
-  return marks.get(state);
-}
-
 /** Wrap a kernel core so processTurn honours the marks above, and marks carry
  *  over to the states processTurn / applyCompression return. */
 export function withBranchGuard(core: CompressionCore): CompressionCore {

@@ -23,7 +23,6 @@ test("error/warn/info are written when debug is OFF (always-on)", async () => {
   log.logError("scope-a", { event: "boom", detail: "x" });
   log.logWarn("scope-b", { event: "careful" });
   log.logInfo("scope-c", { event: "started", sid: "s1" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8");
   assert.match(content, /\[error\] \[scope-a\] event=boom detail=x/);
   assert.match(content, /\[warn\] \[scope-b\] event=careful/);
@@ -36,7 +35,6 @@ test("debug.event is NOT written when debug is OFF", async () => {
   const log = await loadLogger(file);
   log.setDebugEnabled(false);
   log.debug.event("verbose", { k: "v" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT") return "";
     throw e;
@@ -50,7 +48,6 @@ test("debug.event IS written when debug is ON", async () => {
   const log = await loadLogger(file);
   log.setDebugEnabled(true);
   log.debug.event("verbose", { k: "v" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8");
   assert.match(content, /\[debug\] \[verbose\] k=v/);
   await rm(path.dirname(file), { recursive: true, force: true });
@@ -62,7 +59,6 @@ test("logThrow records message and stack as error", async () => {
   log.setDebugEnabled(false);
   const err = new Error("kaboom");
   log.logThrow("transform", err, { sid: "s9", phase: "ctx" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8");
   assert.match(content, /\[error\] \[transform\] sid=s9 phase=ctx error=kaboom stack=/);
   assert.match(content, /kaboom/);
@@ -75,7 +71,6 @@ test("multi-line field values stay on one physical line (issue #326)", async () 
   log.setDebugEnabled(true);
   log.debug.event("nudge", { event: "nudge-injected", text: "⚠️ Context limit reached\nTier 1 ranges:\n  m00001–m00050: 12K tokens" });
   log.logThrow("ctx", new Error("boom"), { sid: "s9" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8");
   const lines = content.split("\n").filter((l) => l.length > 0);
   for (const l of lines) {
@@ -91,7 +86,6 @@ test("log lines carry ISO timestamp, level and scope", async () => {
   const log = await loadLogger(file);
   log.setDebugEnabled(false);
   log.logInfo("session", { event: "start" });
-  log.closeLogStream();
   const content = await readFile(file, "utf8");
   const line = content.trim();
   const prefix = line.split(" [")[0];
@@ -107,7 +101,6 @@ test("rotation renames oversized file to .old", async () => {
   const log = await loadLogger(file);
   log.setDebugEnabled(false);
   log.logInfo("rotate", { event: "post-size" });
-  log.closeLogStream();
   const oldStat = await stat(file + ".old").catch(() => null);
   assert.ok(oldStat, "rotated .old file should exist");
   await rm(dir, { recursive: true, force: true });

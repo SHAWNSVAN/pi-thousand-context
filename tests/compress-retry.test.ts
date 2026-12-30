@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { createAcpExtension } from "../src/index.js";
-import { createRuntime, MAX_COMPRESS_ATTEMPTS } from "../src/runtime.js";
+import { createRuntime } from "../src/runtime.js";
 import { isCompressSuccessText, isCompressNoopText } from "../src/compress-tool.js";
 import { tmpPath } from "./tmp-path.js";
 
@@ -119,7 +119,6 @@ test("noteCompressOutcomes: counts, caps, resets on success, resets per turn, ne
   assert.equal(r.cappedNow, true);
   r = rt.noteCompressOutcomes("s", "u1", [fail("t0"), neutral("n1"), fail("t9"), fail("tc")]);
   assert.equal(r.cappedNow, false, "cap notification is one-shot");
-  assert.equal(MAX_COMPRESS_ATTEMPTS, 3);
 
   // success resets the counter
   r = rt.noteCompressOutcomes("s", "u1", [fail("t0"), neutral("n1"), fail("t9"), fail("tc"), success("ts")]);

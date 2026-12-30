@@ -283,7 +283,7 @@ async function statusReport(runtime: AcpRuntime, ctx: ExtensionCommandContext): 
   // of the full projection, so the kit derives Session-only on the same
   // estimation scale as the sent view (never cross-scale).
   const versionStr = CURRENT_VERSION
-    ? `billion-context-pi@${CURRENT_VERSION} · pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), (ctx?.model as { provider?: string; id?: string } | undefined)?.provider, (ctx?.model as { provider?: string; id?: string } | undefined)?.id).pack}`
+    ? `billion-context-pi@${CURRENT_VERSION} · pack: ${resolveSurfaceMeta(runtime.adapter, (ctx?.model as { provider?: string; id?: string } | undefined)?.provider, (ctx?.model as { provider?: string; id?: string } | undefined)?.id).pack}`
     : undefined;
   const text = buildStatusPanel({
     version: versionStr,

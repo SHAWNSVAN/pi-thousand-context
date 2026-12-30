@@ -38,7 +38,7 @@ async function withIsolatedHome(json: unknown, fn: (cwd: string) => Promise<void
 test("e2e gate: default drop:true is auto-disabled through the real pipeline on a strict-echo upstream", async () => {
     await withIsolatedHome(undefined, async (cwd) => {
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
 
         // Provider name does NOT contain "deepseek" — only the baseUrl does — proving
         // ctx.model.baseUrl reaches the gate, not just m.provider.
@@ -70,7 +70,7 @@ test("e2e gate: explicit drop:true in acp.json still loses to the safety gate", 
     };
     await withIsolatedHome(json, async (cwd) => {
         const runtime = createRuntime({});
-        await runtime.reloadConfig(cwd);
+        await runtime.reloadConfig();
 
         const gated = runtime.reasoningDropFor(ctxFor("deepseek", undefined, "d1"));
         assert.equal(gated.drop, false, "explicit drop:true overridden on a strict-echo upstream (safety wins)");

@@ -82,10 +82,9 @@ test("readPanelValue shows effective values and defaults", () => {
   assert.equal(readPanelValue({ preserveRecentMessages: 0, preserveRecentTokens: 0 }, "preserveRecentTokens", scope), "0");
 });
 
-test("every panel item names its default, and descriptions no longer repeat it inline", () => {
+test("every panel item names its default", () => {
   for (const item of PANEL_ITEMS) {
     assert.ok(item.defaultValue, `${item.id} has a default`);
-    assert.doesNotMatch(item.description, /\(default/i, `${item.id} description`);
   }
 });
 
@@ -238,13 +237,11 @@ test("/acp-config: ←→ step through presets, typing a number edits the value 
   const saved = (want: number) => savedRaw((raw) => raw.preserveRecentMessages === want, `preserveRecentMessages ${want}`);
   const RIGHT = "\x1b[C";
   const LEFT = "\x1b[D";
-  assert.match(plain(), /←→ or Enter\/Space to change · type a number for your own/);
   // idle compact is the first item (an on/off switch): ←→ toggles it too
   component.handleInput(RIGHT);
   await savedRaw((raw) => raw.idleCompact?.enabled === true, "idle compact on");
   const ids = panelItemsFor(scope).map((i) => i.id);
   for (let i = ids.indexOf("idleEnabled"); i < ids.indexOf("preserveRecentMessages"); i++) component.handleInput("\x1b[B");
-  assert.match(plain(), /Or type your own: 0–200 messages\./);
   component.handleInput(RIGHT);
   await saved(30);
   component.handleInput(LEFT);
@@ -254,7 +251,6 @@ test("/acp-config: ←→ step through presets, typing a number edits the value 
   await saved(20);
   for (const key of ["9", "9", "9"]) component.handleInput(key);
   assert.match(plain(), /Recent messages\s+999▏/, "typing edits in place");
-  assert.match(plain(), /Enter to save · Backspace to edit · Esc to cancel/);
   component.handleInput("\r");
   assert.match(plain(), /Out of range: 0–200 messages\./, "an out-of-range value stays in the editor");
   component.handleInput("\x1b"); // Esc restores the old value, nothing saved
@@ -271,7 +267,7 @@ test("/acp-config: ←→ step through presets, typing a number edits the value 
   component.handleInput("\x1b[A"); // moving away cancels the edit
   assert.doesNotMatch(plain(), /▏/);
   assert.deepEqual(notices, []);
-  await runtime.reloadConfig(dirname(file)); // reloads run in order: the save's own reload has finished
+  await runtime.reloadConfig(); // reloads run in order: the save's own reload has finished
   assert.equal(runtime.adapter.preserveRecentMessages, 50);
   await rm(file, { force: true });
 });

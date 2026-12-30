@@ -36,7 +36,7 @@ export interface UserAcpConfig {
 /** Read the user-level acp.json. Returns {} on any error (missing file, bad
  *  JSON) — never throws. Malformed-but-repairable files are salvaged with a
  *  loud warning instead of silently meaning "not disabled" / "no config" (#467). */
-export declare function loadUserConfig(cwd: string, opts?: {
+export declare function loadUserConfig(opts?: {
     force?: boolean;
 }): Promise<UserAcpConfig>;
 export interface AcpJsonParse {

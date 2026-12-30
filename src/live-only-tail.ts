@@ -59,7 +59,6 @@ function entryAsLiveShape(entry: SessionEntry): Record<string, unknown> | undefi
  *  structural extension of the persisted branch — then the caller leaves behaviour
  *  unchanged. Recognised shapes: (1) new trailing message(s); (2) a text suffix
  *  appended INTO the final user message (returned as one fresh user message). */
-type PersistedShape = Record<string, unknown> | undefined;
 
 function countPersisted(entries: SessionEntry[]): number {
   let n = 0;

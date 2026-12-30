@@ -69,28 +69,3 @@ test("Lean: back on the full branch (or missing for other reasons) the block sta
   assert.equal(turn.state.blocks[0]!.active, true);
 });
 
-test("Lean: runtime.stateFor marks off-branch blocks from the session tree (pi host)", async () => {
-  const { createRuntime } = await import("../src/runtime.js");
-  const { offBranchBlocksOf } = await import("../src/branch-guard.js");
-  const { state } = compressedState();
-  const entry = (id: string, role: string, text: string) => ({ type: "message", id, parentId: null, timestamp: "", message: { role, content: text, timestamp: 0 } });
-  const all = ["e1", "e2", "e3", "e4", "e5"].map((id, i) => entry(id, i % 2 ? "assistant" : "user", `t-${id}`));
-  let branch = all.slice(0, 2);
-  const ctx = {
-    cwd: ".",
-    model: { contextWindow: L, id: "m" },
-    sessionManager: {
-      getSessionId: () => "branch-guard",
-      getSessionFile: () => undefined,
-      buildContextEntries: () => branch,
-      getEntries: () => all,
-    },
-  } as any;
-  const rt = createRuntime({});
-  await rt.save(state, ctx);
-  const rewound = await rt.stateFor(ctx);
-  assert.deepEqual([...(offBranchBlocksOf(rewound.state) ?? [])], [state.blocks[0]!.blockId]);
-  branch = all;
-  const back = await rt.stateFor(ctx);
-  assert.equal(offBranchBlocksOf(back.state), undefined, "full branch: no mark");
-});

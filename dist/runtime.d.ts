@@ -105,7 +105,7 @@ export interface AcpRuntime {
      *  contents change. Cheap no-op when unchanged. Called at session_start and
      *  on every context event so config edits apply live. `force` bypasses the
      *  stat-signature cache for explicit reload triggers. */
-    reloadConfig(cwd: string, force?: boolean): Promise<void>;
+    reloadConfig(force?: boolean): Promise<void>;
     stateFor(ctx: ExtensionContext): Promise<{
         state: CompressionState;
         coreMessages: ReturnType<typeof entriesToCoreMessages>;

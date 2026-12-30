@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs";
 import type { TSchema } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { acpJsonFiles } from "./config-dir.js";
 import type { AdapterConfig } from "./config.js";
-import { sanitizePromptSections, type PiPromptSections } from "./system-prompt.js";
+import { sanitizePromptSections } from "./system-prompt.js";
 
 export interface ToolPromptOverrides {
   description?: string;
@@ -82,22 +80,6 @@ export function applyToolPromptOverrides<TParams extends TSchema>(def: ToolDefin
     ...(overrides.promptGuidelines !== undefined ? { promptGuidelines: normalizeGuidelines(overrides.promptGuidelines) } : {}),
     ...(overrides.paramDescriptions !== undefined ? { parameters: withParamDescriptions(def.parameters, overrides.paramDescriptions) } : {}),
   };
-}
-
-export function readToolSurfaceSync(cwd: string): ToolPromptsConfig {
-  let out: ToolPromptsConfig = {};
-  for (const file of acpJsonFiles()) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-      if (parsed && typeof parsed === "object") {
-        const tp = (parsed as Record<string, unknown>).toolPrompts;
-        if (tp) out = sanitizeToolPrompts(tp);
-      }
-    } catch {
-      // missing file or bad JSON — keep prior
-    }
-  }
-  return out;
 }
 
 export function sanitizeSurfaceConfig(adapter: AdapterConfig): AdapterConfig {

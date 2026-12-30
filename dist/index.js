@@ -10069,8 +10069,6 @@ function writeLine(level, scope, fields) {
   } catch {
   }
 }
-function closeLogStream() {
-}
 function logError(scope, fields) {
   writeLine("error", scope, fields);
 }
@@ -10103,7 +10101,7 @@ var debug = {
 };
 
 // src/user-config.ts
-async function loadUserConfig(cwd, opts = {}) {
+async function loadUserConfig(opts = {}) {
   const files = acpJsonFiles();
   const filesKey = files.join("\0");
   const signature = await configSignature(files);
@@ -14166,7 +14164,7 @@ var DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS = 7;
 var KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1B[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS}u\x1B[?u\x1B[c`;
 
 // src/index.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync3 } from "fs";
 
 // src/reanchor.ts
 var DEFAULT_REANCHOR = "\u4E0A\u4E0B\u6587\u5DF2\u6298\u53E0\u3002\u7EE7\u7EED\u524D\u5148\u91CD\u8BFB\u5F53\u524D Unit/\u4EFB\u52A1\u6587\u4EF6\u5E76\u6838\u5BF9 git status\uFF1B\u4EE5\u4E0A\u6458\u8981\u53EA\u4F5C\u53C2\u8003\uFF0C\u4E0E\u6587\u4EF6\u4E0D\u4E00\u81F4\u65F6\u4EE5\u6587\u4EF6\u4E3A\u51C6\u3002";
@@ -20294,9 +20292,6 @@ function adoptedViewTokens(meter, rawTokens) {
   return meter.viewTokens + (rawTokens - meter.rawTokens);
 }
 
-// src/surface.ts
-import { readFileSync as readFileSync2 } from "fs";
-
 // src/system-prompt.ts
 var SECTIONS = [
   ["acpTags", `ACP TAGS
@@ -20507,7 +20502,7 @@ var CompressParams = typebox_exports.Object({
 function compressDescription() {
   return "Replace older conversation ranges with detailed summaries you write. Single range: compress({ content: [{ startId, endId, summary }] }). Batch: compress({ content: [{ topic, startId, endId, summary }, ...] }) \u2014 each entry gets its own summary.";
 }
-function makeCompressTool(runtime, overrides, pi) {
+function makeCompressTool(runtime, overrides) {
   const tool = applyToolPromptOverrides({
     name: "compress",
     label: "Compress",
@@ -21797,15 +21792,15 @@ function createRuntime(adapter, options = {}) {
     return { enabled: c.stripImages === true, keepRecent };
   }
   let reloadChain = Promise.resolve();
-  function reloadConfig(cwd, force = false) {
-    const run = reloadChain.then(() => reloadConfigNow(cwd, force));
+  function reloadConfig(force = false) {
+    const run = reloadChain.then(() => reloadConfigNow(force));
     reloadChain = run;
     return run;
   }
-  async function reloadConfigNow(cwd, force) {
+  async function reloadConfigNow(force) {
     let user;
     try {
-      user = await loadUserConfig(cwd, { force });
+      user = await loadUserConfig({ force });
     } catch (e) {
       logWarn("runtime", { event: "config-reload-failed", error: e instanceof Error ? e.message : String(e) });
       return;
@@ -22370,22 +22365,22 @@ function formatSize(tokens) {
 }
 
 // src/prompt-pack.ts
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 import { homedir as homedir7 } from "os";
 function defaultPackSources() {
   return [createDirPackSource("user", userConfigPath(homedir7(), "acp", "packs")), builtinSource];
 }
-function packResolver(cwd) {
+function packResolver() {
   return createPackResolver(defaultPackSources());
 }
 function resolvePackName(adapter, provider, modelId) {
   const raw = resolveCompress(adapter.compress, provider, modelId).promptPack;
   return typeof raw === "string" && isValidPackName(raw) ? raw : "default";
 }
-function resolveActivePack(adapter, cwd, provider, modelId, resolver) {
+function resolveActivePack(adapter, provider, modelId, resolver) {
   const name = resolvePackName(adapter, provider, modelId);
   if (name === "default") return defaultPack;
-  const r = resolver ?? packResolver(cwd);
+  const r = resolver ?? packResolver();
   return r.resolve(name) ?? defaultPack;
 }
 var HOST_VERSION = (() => {
@@ -22399,13 +22394,13 @@ function surfaceMetaOf(pack, requested) {
   const resolved = requested !== "default" && pack.name === requested ? requested : "default";
   return { pack: resolved, packVersion: pack.version, host: `billion-context-pi ${HOST_VERSION}` };
 }
-function resolveSurfaceMeta(adapter, cwd, provider, modelId, resolver) {
+function resolveSurfaceMeta(adapter, provider, modelId, resolver) {
   return surfaceMetaOf(
-    resolveActivePack(adapter, cwd, provider, modelId, resolver),
+    resolveActivePack(adapter, provider, modelId, resolver),
     resolvePackName(adapter, provider, modelId)
   );
 }
-var ACP_TOOLS = /* @__PURE__ */ new Set(["compress", "decompress", "search_context", "acp_status"]);
+var ACP_TOOLS = /* @__PURE__ */ new Set(["compress", "decompress", "search_context", "acp_status", "acp_cache"]);
 function piAdapterSurface(pack) {
   const raw = pack.surface.adapters?.pi;
   const rec = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -22480,12 +22475,12 @@ function mergeSurface(pack, inline) {
     toolPrompts: mergeToolPrompts(packToolPrompts(pack), inline.toolPrompts)
   };
 }
-function readToolSurfaceWithPacks(cwd) {
+function readToolSurfaceWithPacks() {
   let inline = {};
   let packName = "default";
   for (const file of acpJsonFiles()) {
     try {
-      const parsed = JSON.parse(readFileSync3(file, "utf8"));
+      const parsed = JSON.parse(readFileSync2(file, "utf8"));
       if (parsed && typeof parsed === "object") {
         const rec = parsed;
         if (rec.toolPrompts) inline = sanitizeToolPrompts(rec.toolPrompts);
@@ -22497,7 +22492,7 @@ function readToolSurfaceWithPacks(cwd) {
     } catch {
     }
   }
-  const pack = packName === "default" || !isValidPackName(packName) ? null : packResolver(cwd).resolve(packName);
+  const pack = packName === "default" || !isValidPackName(packName) ? null : packResolver().resolve(packName);
   return mergeToolPrompts(packToolPrompts(pack), inline);
 }
 
@@ -22547,7 +22542,7 @@ async function handleStatus(args, runtime, ctx) {
   });
   const processed = turn.messages;
   const modelInfo = ctx.model;
-  const meta = resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), modelInfo?.provider, modelInfo?.id);
+  const meta = resolveSurfaceMeta(runtime.adapter, modelInfo?.provider, modelInfo?.id);
   const base = buildStatusReport(turn.state, processed, defaultCountTokens, {
     scope: args.scope,
     view: args.view,
@@ -23439,7 +23434,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.8" ? `billion-context-pi@${"0.1.8"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.8" ? `billion-context-pi@${"0.1.8"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -24646,8 +24641,7 @@ function makeConfigCommand(runtime, idle) {
         }
         const model = ctx.model;
         const scope = { provider: model?.provider, modelId: model?.id };
-        const cwd = ctx.cwd ?? process.cwd();
-        await runtime.reloadConfig(cwd, true);
+        await runtime.reloadConfig(true);
         const items = panelItemsFor(scope);
         const effective = resolveCompress(runtime.adapter.compress, scope.provider, scope.modelId);
         await ctx.ui.custom((tui, theme, _kb, done) => {
@@ -24686,7 +24680,7 @@ Default: ${item.defaultValue}.`;
           container.addChild(list);
           const save = async (id, value) => {
             await updateGlobalAcpConfig((raw) => applyPanelValue(raw, id, value, scope));
-            await runtime.reloadConfig(cwd, true);
+            await runtime.reloadConfig(true);
             const isIdle = (i) => i.startsWith("idle");
             if (isIdle(id)) idle?.rearm();
             const now = readPanelValue(runtime.adapter, id, scope);
@@ -24795,7 +24789,7 @@ function createAcpExtension(adapter = {}) {
       console.log("[bcp] disabled: BILLION_CONTEXT_PROXY detected \u2014 proxy handles compression");
       return;
     }
-    if (adapter.enabled === false || userConfigDisabled(process.cwd())) {
+    if (adapter.enabled === false || userConfigDisabled()) {
       console.log("[bcp] disabled: enabled=false \u2014 ACP tools and system prompt off; Pi's native context management is in control");
       return;
     }
@@ -24829,8 +24823,8 @@ function createAcpExtension(adapter = {}) {
     wireToolGuardrails(pi, runtime);
     wireOverflowSelfHeal(pi, runtime);
     wireThrottleRetry(pi, runtime);
-    const toolSurface = readToolSurfaceWithPacks(process.cwd());
-    pi.registerTool(makeCompressTool(runtime, toolSurface.compress, pi));
+    const toolSurface = readToolSurfaceWithPacks();
+    pi.registerTool(makeCompressTool(runtime, toolSurface.compress));
     pi.registerTool(makeDecompressTool(runtime, toolSurface.decompress));
     pi.registerTool(makeSearchTool(runtime, toolSurface.search_context));
     pi.registerTool(makeStatusTool(runtime, toolSurface.acp_status));
@@ -24842,12 +24836,12 @@ function createAcpExtension(adapter = {}) {
   };
 }
 var index_default = createAcpExtension();
-function userConfigDisabled(cwd) {
+function userConfigDisabled() {
   let disabled;
   for (const file of acpJsonFiles()) {
     let text;
     try {
-      text = readFileSync4(file, "utf8");
+      text = readFileSync3(file, "utf8");
     } catch {
       continue;
     }
@@ -24885,7 +24879,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     const modelInfo = ctx.model;
     logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.8" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
-      await runtime.reloadConfig(ctx.cwd, true);
+      await runtime.reloadConfig(true);
     } catch (e) {
       logThrow("config", e, { sid, phase: "session_start" });
     }
@@ -24906,7 +24900,6 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     const sid = ctx.sessionManager.getSessionId();
     forgetFoldAnchor(sid);
     runtime.releaseSession(sid);
-    closeLogStream();
   });
 }
 function wireBeforeProviderRequest(pi, runtime, standDownIfProxied) {
@@ -24956,7 +24949,7 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle, prefixShape
     const sid = ctx.sessionManager.getSessionId();
     const release = await runtime.acquireLock(sid);
     try {
-      await runtime.reloadConfig(ctx.cwd);
+      await runtime.reloadConfig();
       const modelId = ctx.model?.id ?? "default";
       const { state, coreMessages, entries } = await runtime.stateFor(ctx);
       try {
@@ -24970,7 +24963,7 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle, prefixShape
       } catch {
       }
       const measurement = measureTurnInputs(runtime, ctx, { state, coreMessages, entries });
-      const { config, fullWindow, systemPromptTokens, imageTokens, fixedTokens, sentTokens, realUsage, realPromptTokens, predates, hostFloor } = measurement;
+      const { config, fullWindow, imageTokens, fixedTokens, sentTokens, realUsage, realPromptTokens, predates, hostFloor } = measurement;
       const ov = runtime.overflowFor(sid);
       let armedFloor = 0;
       if (ov.armed && config.modelContextLimit > 0) {
@@ -25285,9 +25278,8 @@ function wireSystemPrompt(pi, runtime) {
   pi.on("before_agent_start", (event, ctx) => {
     if (runtime.refused) return;
     const m2 = ctx?.model;
-    const cwd = ctx?.cwd ?? process.cwd();
     const requested = resolvePackName(runtime.adapter, m2?.provider, m2?.id);
-    const activePack = resolveActivePack(runtime.adapter, cwd, m2?.provider, m2?.id);
+    const activePack = resolveActivePack(runtime.adapter, m2?.provider, m2?.id);
     const merged = mergeSurface(activePack, runtime.adapter);
     try {
       const sid = ctx?.sessionManager?.getSessionId();
@@ -25326,8 +25318,7 @@ ${prompt}` };
 }
 function activeNudgeSections(runtime, ctx) {
   const m2 = ctx?.model;
-  const cwd = ctx?.cwd ?? process.cwd();
-  const pack = resolveActivePack(runtime.adapter, cwd, m2?.provider, m2?.id);
+  const pack = resolveActivePack(runtime.adapter, m2?.provider, m2?.id);
   return mergeSurface(pack, runtime.adapter).nudgeSections;
 }
 function wireOverflowSelfHeal(pi, runtime) {

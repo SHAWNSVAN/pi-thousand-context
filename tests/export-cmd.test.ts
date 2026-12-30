@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { createAcpExtension } from "../src/index.js";
-import { listSessions, exportSession, parseExportArgs } from "../src/export.js";
+import { exportSession, parseExportArgs } from "../src/export.js";
 import { isCompressSuccessText } from "../src/compress-tool.js";
 import { createInitialState } from "acp-kernel";
 import { tmpPath } from "./tmp-path.js";
@@ -100,18 +100,6 @@ test("parseExportArgs parses selector, --full, and --output", () => {
   assert.deepEqual(parseExportArgs("--output x.md abc"), { selector: "abc", full: false, output: "x.md", error: undefined });
   assert.deepEqual(parseExportArgs("abc --output=x.md --full"), { selector: "abc", full: true, output: "x.md", error: undefined });
   assert.match(parseExportArgs("abc --output").error!, /requires a file path/);
-});
-
-test("listSessions returns ACP-managed sessions with id, title, and block count", async () => {
-  const dir = tmpPath("pai-acp-export-list");
-  const stateFile = `${dir}/test-session.jsonl`;
-  await mkdir(dir, { recursive: true });
-  await setupSession(stateFile);
-  const summaries = await listSessions(dir);
-  assert.equal(summaries.length, 1);
-  assert.equal(summaries[0]!.id, "test-session");
-  assert.equal(summaries[0]!.blocks, 1);
-  assert.match(summaries[0]!.title!, /Initial short prompt/);
 });
 
 test("exportSession with no selector lists persisted sessions", async () => {

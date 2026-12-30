@@ -85,7 +85,7 @@ test("#467 loadUserConfig salvages repaired config (unquoted key still applies)"
   const prevCwd = process.cwd();
   process.chdir(cwd);
   try {
-    const cfg = await loadUserConfig(cwd);
+    const cfg = await loadUserConfig();
     assert.equal(cfg.modelContextLimit, 123456, "repaired unquoted-key file still merges known keys");
   } finally {
     process.chdir(prevCwd);
