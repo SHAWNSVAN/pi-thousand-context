@@ -3,9 +3,12 @@
 Only this fork's changes. Earlier history:
 [kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.1.8
 
 - feat: `/acp-prune compress` manually compresses all current kernel-recommended ranges in one turn through the existing `compress` tool and unprompted gate, reporting success, missing ranges, or refusal from the actual tool result without retrying.
+
+## Earlier changes
+
 - perf: fold integrity screening (#9398) scopes each candidate unit's check to its own span and caches per-pass history visibility pointers; fold decisions stay identical to the full-history gate (differential fuzz vs full gate), so long-session recommendation screening no longer re-scans the full history per unit.
 - fix: fold integrity keeps a separator between different assistant turns on the outgoing wire (#9122): when a fold would leave two assistant turns adjacent and merge their grammar (e.g. a second reasoning or text/tool-call after a later phase), the fold withdraws one separator (user text > system > other non-assistant; tool-result last); if only an assistant could separate them the fold is withdrawn whole. Pi collapsed `thinkingTokens` count as a replayed reasoning opening, so Responses requests no longer emit `[reasoning_A, text_A, reasoning_B, text_B]` after folding.
 - feat (experimental): explicit `[tc-reference]` / `[/tc-reference]` exclusive-line reference markers in plain-text human messages. Valid reference bodies in the recent 5 original human messages share a 20,000-token history budget (newest-first complete contiguous suffix; latest input and independently protected segments excluded; first non-fitting segment and all older ones lose recent-user protection). Only the reference body enters the budget trial; surrounding instruction fragments stay verbatim and outbound reconstruction keeps one user message per original entry. Unclosed, nested, quoted, code-example, Affix/Orca, legacy, and non-text content remains conservative.
