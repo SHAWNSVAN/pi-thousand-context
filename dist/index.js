@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-6YTFLPLZ.js";
+} from "./chunk-47NYMGKX.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -9832,8 +9832,6 @@ function mergeCompress(global, provider, model) {
       threshold: model?.reasoning?.threshold ?? provider?.reasoning?.threshold ?? global?.reasoning?.threshold
     },
     promptPack: model?.promptPack ?? provider?.promptPack ?? global?.promptPack,
-    stripImages: model?.stripImages ?? provider?.stripImages ?? global?.stripImages,
-    stripImagesKeepRecent: model?.stripImagesKeepRecent ?? provider?.stripImagesKeepRecent ?? global?.stripImagesKeepRecent,
     claudeFoldAnchor: model?.claudeFoldAnchor ?? provider?.claudeFoldAnchor ?? global?.claudeFoldAnchor,
     reanchor: model?.reanchor ?? provider?.reanchor ?? global?.reanchor,
     idleCompact: mergeIdleCompact(global?.idleCompact, provider?.idleCompact, model?.idleCompact)
@@ -21784,13 +21782,6 @@ function createRuntime(adapter, options = {}) {
     }
     return gated;
   }
-  function stripImagesFor(ctx) {
-    const m2 = ctx.model;
-    const c = resolveCompress(adapterRef.compress, m2?.provider, m2?.id);
-    const raw = Number(c.stripImagesKeepRecent);
-    const keepRecent = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 5;
-    return { enabled: c.stripImages === true, keepRecent };
-  }
   let reloadChain = Promise.resolve();
   function reloadConfig(force = false) {
     const run = reloadChain.then(() => reloadConfigNow(force));
@@ -21953,7 +21944,7 @@ function createRuntime(adapter, options = {}) {
     return promptsRef;
   }, setPrompts: (p) => {
     promptsRef = p;
-  }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, prunedToolCallIdsFor, addPrunedToolCallIds, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop, noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };
+  }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, prunedToolCallIdsFor, addPrunedToolCallIds, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop, noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped };
 }
 
 // src/session-log.ts
@@ -22385,7 +22376,7 @@ function resolveActivePack(adapter, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.1.8";
+    return "0.1.9";
   } catch {
     return "dev";
   }
@@ -23434,7 +23425,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.8" ? `billion-context-pi@${"0.1.8"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.9" ? `billion-context-pi@${"0.1.9"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -23927,31 +23918,6 @@ function applyCostPrune({
     rent,
     rewrite
   };
-}
-
-// src/strip-images.ts
-function apiToStripProtocol(api) {
-  switch (api) {
-    case "anthropic-messages":
-      return "anthropic";
-    case "openai-completions":
-      return "openai";
-    case "openai-responses":
-    case "azure-openai-responses":
-    case "openai-codex-responses":
-      return "responses";
-    default:
-      return null;
-  }
-}
-function applyStripImages(body, api, settings2) {
-  if (!settings2.enabled) return { removed: 0 };
-  const protocol = apiToStripProtocol(api);
-  if (!protocol) return { removed: 0 };
-  void body;
-  void protocol;
-  void settings2.keepRecent;
-  return { removed: 0 };
 }
 
 // src/fold-anchor.ts
@@ -24877,7 +24843,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.8" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.9" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(true);
     } catch (e) {
@@ -24907,16 +24873,7 @@ function wireBeforeProviderRequest(pi, runtime, standDownIfProxied) {
     if (runtime.refused) return;
     if (standDownIfProxied(ctx)) return;
     const sid = ctx.sessionManager.getSessionId();
-    const model = ctx.model;
     let body;
-    const settings2 = runtime.stripImagesFor(ctx);
-    if (settings2.enabled) {
-      const outcome = applyStripImages(event.payload, model?.api, settings2);
-      if (outcome.removed > 0) {
-        logInfo("strip-images", { sid, event: "stripped", removed: outcome.removed, keepRecent: settings2.keepRecent });
-        body = outcome.body;
-      }
-    }
     const anchorMode = claudeFoldAnchorOn(runtime, ctx);
     if (anchorMode) {
       const starts = foldAnchorStart.get(sid);

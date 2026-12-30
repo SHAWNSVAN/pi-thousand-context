@@ -95,12 +95,6 @@ export interface AcpRuntime {
      *  (three-level merge + defaults). Feeds the request-time pass in the
      *  context transform. */
     reasoningDropFor(ctx: ExtensionContext): Required<CompressReasoningConfig>;
-    /** Effective historical-image strip policy for the active model (issue #321).
-     *  Host-side policy — deliberately NOT part of the kernel Config object. */
-    stripImagesFor(ctx: ExtensionContext): {
-        enabled: boolean;
-        keepRecent: number;
-    };
     /** Re-read ~/.<dir>/acp.json and re-derive the adapter config when the
      *  contents change. Cheap no-op when unchanged. Called at session_start and
      *  on every context event so config edits apply live. `force` bypasses the

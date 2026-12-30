@@ -49,16 +49,6 @@ export interface CompressSettings {
    *  overrides only; a pack's `toolPrompts` follow the base selection (tool
    *  definitions freeze at extension load, before the model is known). */
   promptPack?: string;
-  /** Opt-in wire-level strip of historical image payloads (issue #321, kernel
-   *  #215). Default: false (images ride along verbatim, current behavior).
-   *  When true, every message older than `stripImagesKeepRecent` has its image
-   *  parts dropped from the outbound provider body (image-only messages
-   *  collapse to a "[image]" text placeholder). Host-side policy only — the
-   *  strip primitive lives in acp-kernel's wire layer. */
-  stripImages?: boolean;
-  /** How many of the MOST RECENT messages keep their image payloads when
-   *  `stripImages` is enabled. Default: 5. Ignored when stripImages is off. */
-  stripImagesKeepRecent?: number;
   /** Claude prompt-cache anchor (see src/fold-anchor.ts). Unless false, when
    *  the live model is a Claude model on a `*responses` API, the last text part
    *  before the earliest compressible range gets `cache_control`, so the prefix
@@ -301,8 +291,6 @@ export function mergeCompress(
       threshold: model?.reasoning?.threshold ?? provider?.reasoning?.threshold ?? global?.reasoning?.threshold,
     },
     promptPack: model?.promptPack ?? provider?.promptPack ?? global?.promptPack,
-    stripImages: model?.stripImages ?? provider?.stripImages ?? global?.stripImages,
-    stripImagesKeepRecent: model?.stripImagesKeepRecent ?? provider?.stripImagesKeepRecent ?? global?.stripImagesKeepRecent,
     claudeFoldAnchor: model?.claudeFoldAnchor ?? provider?.claudeFoldAnchor ?? global?.claudeFoldAnchor,
     reanchor: model?.reanchor ?? provider?.reanchor ?? global?.reanchor,
     idleCompact: mergeIdleCompact(global?.idleCompact, provider?.idleCompact, model?.idleCompact),
@@ -470,13 +458,7 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
           ? liveContextLimit
           : FALLBACK_LIMIT;
   const preset = WINDOW_TIER_PRESETS[resolveWindowTier(adapter.windowPreset, limit)];
-  // preserveRecentTools needs acp-kernel >= 0.0.93 (acp-kernel#428); the
-  // package pin may still be 0.0.92 during the release window, whose
-  // Partial<Config> does not know the key. Annotating the overrides keeps
-  // this compiling against BOTH versions — the extra property rides through
-  // defaultConfig's spread and is simply ignored by kernels that don't read
-  // it (validateConfig does not flag unknown keys).
-  const overrides: Partial<Config> & { preserveRecentTools?: string[] } = {
+  const overrides: Partial<Config> = {
     protectedTools: adapter.protectedTools ?? [],
     protectedLatestTools: adapter.protectedLatestTools ?? [],
     neverPreserveRecentTools: adapter.neverPreserveRecentTools,

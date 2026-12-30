@@ -28,7 +28,6 @@ import { liveOnlyTailCached } from "./live-only-tail.js";
 import { prepareHistoryForSend, finalizeOutboundMessages } from "./outbound.js";
 import { applyCostPrune, resolveCacheReadRatio, resolveCostPrune } from "./cost-prune.js";
 import { buildAcpSystemPrompt } from "./system-prompt.js";
-import { applyStripImages } from "./strip-images.js";
 import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, laterAnchorStart, type FoldAnchorMode } from "./fold-anchor.js";
 
 // compress.claudeFoldAnchor: per session, the earliest viable compressible
@@ -132,8 +131,8 @@ export function createAcpExtension(adapter: AdapterConfig = {}): ExtensionFactor
     wireCompactionDisable(pi, runtime);
     wireSessionLifecycle(pi, runtime, standDownIfProxied);
     wireBeforeProviderRequest(pi, runtime, standDownIfProxied);
-    // After the strip-images hook so its before_provider_request handler stays
-    // first; wireContextTransform registers only "context", so moving it is safe.
+    // wireBeforeProviderRequest registers only "before_provider_request" and
+    // wireContextTransform only "context", so the order below is free.
     const idle = wireIdleCompact(pi, runtime);
     const prefixShapes = new PrefixShapeTracker();
     wireContextTransform(pi, runtime, standDownIfProxied, idle, prefixShapes);
@@ -246,27 +245,15 @@ function wireSessionLifecycle(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
   });
 }
 
-// Opt-in wire-level strip of historical image payloads (issue #321, kernel
-// #215). pi serializes the provider request body from the (already transformed)
-// messages and fires before_provider_request with the RAW payload right before
-// the HTTP call — the same wire point the billion-context proxy strips at. We
-// only touch the body when the policy is enabled AND something was actually
-// removed; returning undefined keeps pi's payload reference untouched.
+// Request-time body rewrite: the Claude prompt-cache fold anchor (see
+// src/fold-anchor.ts). pi fires before_provider_request with the RAW payload;
+// returning undefined keeps pi's payload reference untouched.
 function wireBeforeProviderRequest(pi: ExtensionAPI, runtime: AcpRuntime, standDownIfProxied: (ctx: ExtensionContext) => boolean): void {
   pi.on("before_provider_request", async (event, ctx) => {
     if (runtime.refused) return;
     if (standDownIfProxied(ctx)) return;
     const sid = ctx.sessionManager.getSessionId();
-    const model = ctx.model as { api?: string; id?: string } | undefined;
     let body: unknown;
-    const settings = runtime.stripImagesFor(ctx);
-    if (settings.enabled) {
-      const outcome = applyStripImages(event.payload, model?.api, settings);
-      if (outcome.removed > 0) {
-        logInfo("strip-images", { sid, event: "stripped", removed: outcome.removed, keepRecent: settings.keepRecent });
-        body = outcome.body;
-      }
-    }
     const anchorMode = claudeFoldAnchorOn(runtime, ctx);
     if (anchorMode) {
       const starts = foldAnchorStart.get(sid);

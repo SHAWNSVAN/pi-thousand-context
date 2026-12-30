@@ -103,9 +103,6 @@ export interface AcpRuntime {
    *  (three-level merge + defaults). Feeds the request-time pass in the
    *  context transform. */
   reasoningDropFor(ctx: ExtensionContext): Required<CompressReasoningConfig>;
-  /** Effective historical-image strip policy for the active model (issue #321).
-   *  Host-side policy — deliberately NOT part of the kernel Config object. */
-  stripImagesFor(ctx: ExtensionContext): { enabled: boolean; keepRecent: number };
   /** Re-read ~/.<dir>/acp.json and re-derive the adapter config when the
    *  contents change. Cheap no-op when unchanged. Called at session_start and
    *  on every context event so config edits apply live. `force` bypasses the
@@ -525,14 +522,6 @@ export function createRuntime(adapter: AdapterConfig, options: RuntimeOptions = 
     return gated;
   }
 
-  function stripImagesFor(ctx: ExtensionContext): { enabled: boolean; keepRecent: number } {
-    const m = ctx.model as { provider?: string; id?: string } | undefined;
-    const c = resolveCompress(adapterRef.compress, m?.provider, m?.id);
-    const raw = Number(c.stripImagesKeepRecent);
-    const keepRecent = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 5;
-    return { enabled: c.stripImages === true, keepRecent };
-  }
-
   // Reloads run one at a time: concurrent ones (quick panel saves) could
   // finish out of order and leave the adapter on an older file read.
   let reloadChain: Promise<void> = Promise.resolve();
@@ -705,4 +694,4 @@ export function createRuntime(adapter: AdapterConfig, options: RuntimeOptions = 
 
   let refused = false;
   let refusalMessage: string | null = null;
-  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, prunedToolCallIdsFor, addPrunedToolCallIds, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped, stripImagesFor };}
+  return { core, store, startSession, releaseSession, armResumeCleanup, noteLatestUserOverLimit, noteDegenerationNotice, get refused() { return refused; }, set refused(v: boolean) { refused = v; }, get refusalMessage() { return refusalMessage; }, set refusalMessage(v: string | null) { refusalMessage = v; }, get adapter() { return adapterRef; }, setAdapter: (a) => { adapterRef = a; }, get prompts() { return promptsRef; }, setPrompts: (p) => { promptsRef = p; }, markNudgeShown, armCompress, compressArmedFor, disarmCompress, noteContextUsage, contextUsageFor, nudgeShownFor, nudgeShownTokensFor, clearNudgeTracking, clearNudgeTokenStamps, markNudgeRecorded, nudgeRecordedFor, noteCompressOutcomes, compressRetryCappedFor, clearCompressRetryTracking, liveContextLimit, configFor, reasoningDropFor, reloadConfig, stateFor, save, prunedToolCallIdsFor, addPrunedToolCallIds, acquireLock, overflowFor, overflowDrop, noteSentViewCount, peekSentViewCount, dropSentViewCount, dropProjectionCache, noteDeadCompress, clearDeadCompress, throttleFor, throttleDrop , noteTokenScale, dropTokenScale, noteHostUsage, dropHostUsageSamples, noteSizeDivergence, dropSizeDivergence, noteTerminalEscape, dropTerminalEscape, noteTruncationSkipped, dropTruncationSkipped };}

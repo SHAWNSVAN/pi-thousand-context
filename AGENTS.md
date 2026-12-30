@@ -8,7 +8,7 @@ summaries.
 
 ## Layout
 
-- `src/` — Pi adapter runtime (TypeScript, ESM). `npm run build` bundles it with `acp-kernel@0.0.101` into `dist/`.
+- `src/` — Pi adapter runtime (TypeScript, ESM). `npm run build` bundles it with the vendored acp-kernel (`kernel/`) into `dist/`.
 - `lean/index.ts` — the facade Pi loads (`package.json` → `pi.extensions`). It imports `../dist/index.js`.
 - `dist/` — committed build output. Pi installs git packages without building, so every source change ships with its rebuilt `dist/`; CI fails when they diverge.
 - `tests/` (runtime), `lean/tests/` (facade).

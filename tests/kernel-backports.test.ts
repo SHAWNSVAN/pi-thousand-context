@@ -1,5 +1,5 @@
-// Kernel fixes back-ported from billion-context's in-repo acp-kernel (0.0.101 → 0.0.180)
-// via patches/acp-kernel-0.0.101.patch. See outputs of the 2026-11-04 kernel review.
+// Kernel fixes back-ported from billion-context's in-repo acp-kernel (0.0.101 → 0.0.180),
+// now vendored under kernel/. See outputs of the 2026-11-04 kernel review.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {

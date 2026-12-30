@@ -48,16 +48,6 @@ export interface CompressSettings {
      *  overrides only; a pack's `toolPrompts` follow the base selection (tool
      *  definitions freeze at extension load, before the model is known). */
     promptPack?: string;
-    /** Opt-in wire-level strip of historical image payloads (issue #321, kernel
-     *  #215). Default: false (images ride along verbatim, current behavior).
-     *  When true, every message older than `stripImagesKeepRecent` has its image
-     *  parts dropped from the outbound provider body (image-only messages
-     *  collapse to a "[image]" text placeholder). Host-side policy only — the
-     *  strip primitive lives in acp-kernel's wire layer. */
-    stripImages?: boolean;
-    /** How many of the MOST RECENT messages keep their image payloads when
-     *  `stripImages` is enabled. Default: 5. Ignored when stripImages is off. */
-    stripImagesKeepRecent?: number;
     /** Claude prompt-cache anchor (see src/fold-anchor.ts). Unless false, when
      *  the live model is a Claude model on a `*responses` API, the last text part
      *  before the earliest compressible range gets `cache_control`, so the prefix

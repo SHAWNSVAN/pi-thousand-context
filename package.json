@@ -1,90 +1,89 @@
 {
-	"name": "@shawn-svan/pi-thousand-context",
-	"version": "0.1.9",
-	"description": "Personal fork of billion-context-pi-lean for Pi: long-session context compression retuned for 1M-token windows, short always-on prompt.",
-	"main": "dist/index.js",
-	"types": "dist/index.d.ts",
-	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
-		},
-		"./contract": {
-			"types": "./dist/contract.d.ts",
-			"import": "./dist/contract.js"
-		},
-		"./contract/schema": "./schema/bcp-block-v1.json"
-	},
-	"pi": {
-		"extensions": [
-			"./lean/index.ts"
-		]
-	},
-	"files": [
-		".claude",
-		"dist",
-		"schema",
-		"lean/index.ts",
-		"README.md",
-		"README.zh-CN.md",
-		"LICENSE"
-	],
-	"publishConfig": {
-		"access": "public"
-	},
-	"sideEffects": false,
-	"homepage": "https://github.com/SHAWNSVAN/pi-thousand-context",
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/SHAWNSVAN/pi-thousand-context.git"
-	},
-	"bugs": {
-		"url": "https://github.com/SHAWNSVAN/pi-thousand-context/issues"
-	},
-	"engines": {
-		"node": ">=20"
-	},
-	"scripts": {
-		"test": "node --import tsx --import ./tests/support/isolate-env.ts --test tests/*.test.ts",
-		"typecheck": "tsc --noEmit",
-		"typecheck:lean": "tsc -p lean/tsconfig.json",
-		"test:lean": "node --import tsx --import ./tests/support/isolate-env.ts --test lean/tests/*.test.mjs",
-		"check": "npm run typecheck && npm test && npm run build && npm run typecheck:lean && npm run test:lean",
-		"build": "tsup && tsc --emitDeclarationOnly",
-		"e2e": "node scripts/e2e/run-e2e.mjs",
-		"measure": "node scripts/measure.mjs"
-	},
-	"keywords": [
-		"pi",
-		"acp",
-		"context",
-		"compression",
-		"context-management",
-		"llm",
-		"pi-package",
-		"pi-extension",
-		"token-efficient"
-	],
-	"author": "kunkun9527",
-	"contributors": [
-		"ranxianglei"
-	],
-	"license": "SEE LICENSE IN LICENSE",
-	"type": "module",
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*",
-		"typebox": "*"
-	},
-	"devDependencies": {
-		"@earendil-works/pi-ai": "0.83.0",
-		"@earendil-works/pi-coding-agent": "0.83.0",
-		"@earendil-works/pi-tui": "0.83.0",
-		"@types/node": "^26.1.2",
-		"acp-kernel": "file:./kernel",
-		"billion-context-pi": "0.1.83",
-		"diff": "8.0.4",
-		"tsup": "^8.5.1",
-		"tsx": "^4.23.1",
-		"typescript": "^7.0.2"
-	}
+  "name": "@shawn-svan/pi-thousand-context",
+  "version": "0.1.9",
+  "description": "Personal fork of billion-context-pi-lean for Pi: long-session context compression retuned for 1M-token windows, short always-on prompt.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "import": "./dist/contract.js"
+    },
+    "./contract/schema": "./schema/bcp-block-v1.json"
+  },
+  "pi": {
+    "extensions": [
+      "./lean/index.ts"
+    ]
+  },
+  "files": [
+    ".claude",
+    "dist",
+    "schema",
+    "lean/index.ts",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "homepage": "https://github.com/SHAWNSVAN/pi-thousand-context",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SHAWNSVAN/pi-thousand-context.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SHAWNSVAN/pi-thousand-context/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --import tsx --import ./tests/support/isolate-env.ts --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "typecheck:lean": "tsc -p lean/tsconfig.json",
+    "test:lean": "node --import tsx --import ./tests/support/isolate-env.ts --test lean/tests/*.test.mjs",
+    "check": "npm run typecheck && npm test && npm run build && npm run typecheck:lean && npm run test:lean",
+    "build": "tsup && tsc --emitDeclarationOnly",
+    "e2e": "node scripts/e2e/run-e2e.mjs",
+    "measure": "node scripts/measure.mjs"
+  },
+  "keywords": [
+    "pi",
+    "acp",
+    "context",
+    "compression",
+    "context-management",
+    "llm",
+    "pi-package",
+    "pi-extension",
+    "token-efficient"
+  ],
+  "author": "kunkun9527",
+  "contributors": [
+    "ranxianglei"
+  ],
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "0.83.0",
+    "@earendil-works/pi-coding-agent": "0.83.0",
+    "@earendil-works/pi-tui": "0.83.0",
+    "@types/node": "^26.1.2",
+    "acp-kernel": "file:./kernel",
+    "billion-context-pi": "0.1.83",
+    "tsup": "^8.5.1",
+    "tsx": "^4.23.1",
+    "typescript": "^7.0.2"
+  }
 }
