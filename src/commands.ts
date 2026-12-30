@@ -8,6 +8,7 @@ import { measureTurnInputs, displayTokenCount, adjustedTokenCount } from "./toke
 import { buildStatusPanel } from "acp-kernel/panel";
 import { resolveSurfaceMeta } from "./prompt-pack.js";
 import { cacheReportText } from "./cache-tool.js";
+import { createManualPruneCommand } from "./manual-prune.js";
 
 declare const CURRENT_VERSION: string;
 
@@ -75,6 +76,7 @@ export function makeCommands(runtime: AcpRuntime, pi?: ExtensionAPI): Array<{ na
     ctx.ui.notify(text);
   };
   return [
+    createManualPruneCommand(runtime, pi),
     {
       name: "acp",
       options: {

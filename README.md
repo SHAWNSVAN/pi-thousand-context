@@ -65,6 +65,9 @@ Human-facing commands:
   line-by-line report.
 - `/acp-search <query>` searches folded-block summaries; `/acp-decompress
   <blockId>` previews a block without unfolding it.
+- `/acp-prune compress` manually compresses every current kernel-recommended
+  range in one turn (no range or summary arguments); it reports success, missing
+  ranges, or refusal from the actual `compress` result and does not retry.
 
 ## Configuration
 

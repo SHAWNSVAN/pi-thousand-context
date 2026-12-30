@@ -23059,6 +23059,150 @@ function buildStatusPanel(input) {
   return lines.join("\n");
 }
 
+// src/manual-prune.ts
+var MANUAL_PRUNE_CUSTOM_TYPE = "acp-manual-prune";
+function spanKey(span) {
+  return `${span.startId}..${span.endId}`;
+}
+function formatSpan(span) {
+  return `${span.startId}\u2013${span.endId}`;
+}
+function manualPrunePrompt(ranges) {
+  const lines = ranges.map(
+    (range, index) => `${index + 1}. startId="${range.startRef}" endId="${range.endRef}" (${range.count} \u6761\u6D88\u606F, ${range.tokens} tokens)`
+  );
+  return [
+    `[ACP \u624B\u52A8\u538B\u7F29] \u8BF7\u538B\u7F29\u4EE5\u4E0B\u5168\u90E8 ${ranges.length} \u4E2A\u533A\u95F4\u3002`,
+    "\u8BF7\u5BF9\u6BCF\u6BB5\u5206\u522B\u5199\u4E00\u6761\u81EA\u5305\u542B\u6458\u8981\uFF08\u4FDD\u7559\u8DEF\u5F84\u3001\u7B7E\u540D\u3001\u9519\u8BEF\u4E0E\u51B3\u7B56\uFF09\uFF0C\u7136\u540E\u901A\u8FC7\u4E00\u6B21 compress \u8C03\u7528\u63D0\u4EA4\uFF1Acontent \u6570\u7EC4\u4E2D\u6BCF\u4E2A\u5143\u7D20\u5BF9\u5E94\u4E00\u4E2A\u533A\u95F4\uFF0CstartId/endId \u5FC5\u987B\u4E0E\u4E0B\u5217\u5B8C\u5168\u4E00\u81F4\u3002\u4E0D\u8981\u9057\u6F0F\u4EFB\u4F55\u533A\u95F4\uFF0C\u4E0D\u8981\u8C03\u7528\u5176\u4ED6\u5DE5\u5177\uFF0C\u4E0D\u8981\u91CD\u8BD5\u3002",
+    "",
+    ...lines
+  ].join("\n");
+}
+async function manualPruneRanges(runtime, ctx) {
+  const { state, coreMessages, entries } = await runtime.stateFor(ctx);
+  const measurement = measureTurnInputs(runtime, ctx, { state, coreMessages, entries });
+  const { config, imageTokens, fixedTokens, sentTokens } = measurement;
+  const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
+  const turn = runtime.core.processTurn({
+    messages: coreMessages,
+    state: structuredClone(state),
+    config,
+    tokenCount: displayTokenCount(viewTokens, measurement)
+  });
+  return viableRanges(turn.nudge?.compressibleRanges ?? []);
+}
+function createManualPruneCommand(runtime, pi) {
+  const runs = /* @__PURE__ */ new Map();
+  const safeSid = (ctx) => {
+    try {
+      return ctx.sessionManager.getSessionId();
+    } catch {
+      return void 0;
+    }
+  };
+  const disarmRun = (sid) => {
+    if (!sid) return;
+    runs.delete(sid);
+    runtime.disarmCompress(sid);
+  };
+  const finishRun = (ctx) => {
+    const sid = safeSid(ctx);
+    if (!sid) return;
+    const run = runs.get(sid);
+    if (!run) return;
+    const missing = run.expected.map(formatSpan).join("\u3001");
+    ctx.ui.notify(`\u538B\u7F29\u6F0F\u6BB5\uFF1A\u672A\u6536\u5230 compress \u63D0\u4EA4\uFF0C\u7F3A\u5C11 ${run.expected.length} \u4E2A\u533A\u95F4\uFF08${missing}\uFF09\u3002`, "warning");
+    logInfo("manual-prune", { sid, event: "end-without-result", missing: run.expected.length });
+    disarmRun(sid);
+  };
+  if (pi && typeof pi.on === "function") {
+    pi.on("tool_result", (event, ctx) => {
+      if (event.toolName !== "compress") return;
+      const sid = safeSid(ctx);
+      if (!sid) return;
+      const run = runs.get(sid);
+      if (!run) return;
+      const folded = event.details?.acpFolded?.ranges;
+      const actual = Array.isArray(folded) ? folded.filter((range) => typeof range?.startId === "string" && typeof range?.endId === "string") : [];
+      const text = extractText(event.content);
+      if (event.isError || actual.length === 0) {
+        const reason = text.trim().split("\n")[0]?.slice(0, 240) || "compress \u672A\u8FD4\u56DE\u5199\u5165\u8BB0\u5F55";
+        ctx.ui.notify(`\u538B\u7F29\u88AB\u62D2\u7EDD\uFF1A${reason}`, "warning");
+        logInfo("manual-prune", { sid, event: "refused", reason });
+      } else {
+        const actualKeys = new Set(actual.map((range) => spanKey(range)));
+        const missing = run.expected.filter((span) => !actualKeys.has(spanKey(span)));
+        if (missing.length > 0) {
+          ctx.ui.notify(
+            `\u538B\u7F29\u6F0F\u6BB5\uFF1A${missing.length}/${run.expected.length} \u4E2A\u533A\u95F4\u672A\u5199\u5165\u538B\u7F29\u8BB0\u5F55\uFF08${missing.map(formatSpan).join("\u3001")}\uFF09\u3002`,
+            "warning"
+          );
+          logInfo("manual-prune", { sid, event: "missing", missing: missing.map(formatSpan) });
+        } else {
+          ctx.ui.notify(`\u538B\u7F29\u6210\u529F\uFF1A${run.expected.length} \u4E2A\u533A\u95F4\u5DF2\u5199\u5165\u538B\u7F29\u8BB0\u5F55\u3002`);
+          logInfo("manual-prune", { sid, event: "success", ranges: run.expected.length });
+        }
+      }
+      disarmRun(sid);
+    });
+    pi.on("agent_end", (_event, ctx) => finishRun(ctx));
+    pi.on("session_shutdown", (_event, ctx) => {
+      const sid = safeSid(ctx);
+      if (sid) disarmRun(sid);
+    });
+  }
+  return {
+    name: "acp-prune",
+    options: {
+      description: "Manually compress all current kernel-recommended ranges in one turn. Usage: /acp-prune compress",
+      handler: async (args, ctx) => {
+        const arg = typeof args === "string" ? args.trim() : "";
+        if (arg !== "compress") {
+          ctx.ui.notify("\u7528\u6CD5\uFF1A/acp-prune compress\uFF08\u4E0D\u9700\u8981\u8303\u56F4\u6216\u6458\u8981\u53C2\u6570\uFF09");
+          return;
+        }
+        let sid;
+        try {
+          sid = safeSid(ctx);
+          if (!sid) throw new Error("session id unavailable");
+          const ranges = await manualPruneRanges(runtime, ctx);
+          if (ranges.length === 0) {
+            ctx.ui.notify("\u65E0\u53EF\u538B\u5185\u5BB9");
+            return;
+          }
+          if (!pi || typeof pi.sendMessage !== "function") {
+            throw new Error("host sendMessage unavailable");
+          }
+          const expected = ranges.map((range) => ({ startId: range.startRef, endId: range.endRef }));
+          runs.set(sid, { expected });
+          runtime.armCompress(sid);
+          try {
+            pi.sendMessage(
+              { customType: MANUAL_PRUNE_CUSTOM_TYPE, content: manualPrunePrompt(ranges), display: true },
+              { triggerTurn: true }
+            );
+          } catch (e) {
+            disarmRun(sid);
+            throw e;
+          }
+          logInfo("manual-prune", { sid, event: "start", ranges: ranges.length });
+          if (typeof ctx.waitForIdle === "function") {
+            try {
+              await ctx.waitForIdle();
+            } catch (e) {
+              logWarn("manual-prune", { sid, event: "wait-failed", error: e instanceof Error ? e.message : String(e) });
+            }
+            finishRun(ctx);
+          }
+        } catch (e) {
+          disarmRun(sid);
+          ctx.ui.notify(`\u538B\u7F29\u5931\u8D25\uFF1A${e instanceof Error ? e.message : String(e)}`, "error");
+        }
+      }
+    }
+  };
+}
+
 // src/commands.ts
 function cacheUsageSamples(entries) {
   const out = [];
@@ -23101,6 +23245,7 @@ function makeCommands(runtime, pi) {
     ctx.ui.notify(text);
   };
   return [
+    createManualPruneCommand(runtime, pi),
     {
       name: "acp",
       options: {

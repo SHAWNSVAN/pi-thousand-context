@@ -55,6 +55,9 @@ Pi 会话。
 - `/acp-cache` 显示 prompt cache 对账；加上 `full` 可查看逐行明细。
 - `/acp-search <query>` 搜索折叠 block 的摘要；`/acp-decompress <blockId>` 预览
   某个 block，但不会将其展开。
+- `/acp-prune compress` 手动开启一轮，要求模型把当前 kernel 推荐的全部区间逐段
+  写摘要并经一次 `compress` 提交（不需要范围或摘要参数）；按实际工具结果报告
+  成功、漏段或拒绝，不自动重试。
 
 ## 配置
 

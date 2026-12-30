@@ -48,13 +48,13 @@ function userMsg(id: string, text: string) {
   return { type: "custom_message", customType: "test-history", id, parentId: null, timestamp: "", content: text, display: true }; // Lean L4: fixture history is host-provenance so folds can span it
 }
 
-  test("factory registers the compress tool and 9 flat commands", () => {
+  test("factory registers the compress tool and 10 flat commands", () => {
   const { api, handlers } = captureApi();
   createAcpExtension()(api as any);
 
   assert.ok(api.tools.some((t) => t.name === "compress"), "compress tool registered");
   assert.ok(api.tools.some((t) => t.name === "acp_cache"), "acp_cache tool registered");
-  assert.deepEqual([...api.commands.keys()].sort(), ["acp", "acp-cache", "acp-config", "acp-decompress", "acp-export", "acp-rule", "acp-search", "acp-status"]);
+  assert.deepEqual([...api.commands.keys()].sort(), ["acp", "acp-cache", "acp-config", "acp-decompress", "acp-export", "acp-prune", "acp-rule", "acp-search", "acp-status"]);
   assert.ok(handlers.has("context"), "context event wired");
   assert.ok(handlers.has("session_before_compact"), "compaction-disable wired");
   assert.ok(handlers.has("before_agent_start"), "system-prompt wired");
