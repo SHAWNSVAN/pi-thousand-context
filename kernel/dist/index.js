@@ -4322,7 +4322,68 @@ function adjustBoundariesForToolPairs(startIndex, endIndex, messages, extremes) 
 }
 
 // src/unit-projection.ts
+function foldableSubrangesAroundUserHits(input, userHitIds, rangeMessageIds, byId, suggestSubranges) {
+  if (!suggestSubranges) return [];
+  const hits = new Set(userHitIds);
+  const refOf = (id) => input.state.messageRefs.byRaw[id] ?? id;
+  const segments = [];
+  let current = [];
+  for (const id of rangeMessageIds) {
+    if (hits.has(id)) {
+      if (current.length > 0) segments.push(current);
+      current = [];
+    } else {
+      current.push(id);
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  const minChars = input.config.compress.minCompressRange;
+  const suggestions = [];
+  for (const segment of segments) {
+    const startRef = refOf(segment[0]);
+    const endRef = refOf(segment[segment.length - 1]);
+    let projection;
+    try {
+      projection = projectUnitCore(
+        {
+          messages: input.messages,
+          state: input.state,
+          config: input.config,
+          startRef,
+          endRef,
+          preExistingCoverage: input.preExistingCoverage,
+          protectedMessageIds: input.protectedMessageIds,
+          shared: input.shared
+        },
+        false
+      );
+    } catch {
+      continue;
+    }
+    if (projection.fatal !== null || projection.filteredIds.length === 0) continue;
+    if (minChars > 0) {
+      const bounds = resolveBoundaries({
+        startRef,
+        endRef,
+        messages: input.messages,
+        state: input.state,
+        indexByMessageId: byId
+      });
+      let chars = 0;
+      for (const id of bounds.messageIds) {
+        const idx = byId?.get(id) ?? input.messages.findIndex((m) => m.id === id);
+        chars += idx >= 0 ? input.messages[idx]?.text?.length ?? 0 : 0;
+      }
+      if (chars < minChars) continue;
+    }
+    suggestions.push(`${startRef}..${endRef}`);
+  }
+  return suggestions;
+}
 function projectUnit(input) {
+  return projectUnitCore(input, true);
+}
+function projectUnitCore(input, suggestSubranges) {
   const warnings = input.warnings ?? [];
   let withdrawnIds = /* @__PURE__ */ new Set();
   let splitTurnCount = 0;
@@ -4455,11 +4516,19 @@ function projectUnit(input) {
   const userHitIds = directMessageIds.filter((id) => protectedUserIds.has(id));
   if (userHitIds.length > 0) {
     const hitRefs = userHitIds.map((id) => input.state.messageRefs.byRaw[id] ?? id).join(", ");
+    const subranges = foldableSubrangesAroundUserHits(
+      input,
+      userHitIds,
+      rangeMessageIds,
+      byId,
+      suggestSubranges
+    );
+    const remedy = subranges.length > 0 ? `Split the range around them; give a separate summary for each foldable subrange and resend: ${subranges.join(", ")}.` : "No foldable subrange remains in this request; shrink it to older messages or drop it.";
     return finish2({
       fatal: {
         kind: "split",
         error: new Error(
-          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} \u2014 recent user speech is never folded. Split the range around them: fold the messages before and after each user message as separate ranges, or shrink the range to exclude them. Nothing was compressed.`
+          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} \u2014 recent user speech is never folded. ${remedy} Nothing was compressed.`
         )
       }
     });
