@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-47NYMGKX.js";
+} from "./chunk-IKI6QSA5.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -5124,7 +5124,68 @@ function adjustBoundariesForToolPairs(startIndex, endIndex, messages, extremes) 
   }
   return { startIndex: newStartIndex, endIndex: newEndIndex };
 }
+function foldableSubrangesAroundUserHits(input, userHitIds, rangeMessageIds, byId, suggestSubranges) {
+  if (!suggestSubranges) return [];
+  const hits = new Set(userHitIds);
+  const refOf = (id) => input.state.messageRefs.byRaw[id] ?? id;
+  const segments = [];
+  let current = [];
+  for (const id of rangeMessageIds) {
+    if (hits.has(id)) {
+      if (current.length > 0) segments.push(current);
+      current = [];
+    } else {
+      current.push(id);
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  const minChars = input.config.compress.minCompressRange;
+  const suggestions = [];
+  for (const segment of segments) {
+    const startRef = refOf(segment[0]);
+    const endRef = refOf(segment[segment.length - 1]);
+    let projection;
+    try {
+      projection = projectUnitCore(
+        {
+          messages: input.messages,
+          state: input.state,
+          config: input.config,
+          startRef,
+          endRef,
+          preExistingCoverage: input.preExistingCoverage,
+          protectedMessageIds: input.protectedMessageIds,
+          shared: input.shared
+        },
+        false
+      );
+    } catch {
+      continue;
+    }
+    if (projection.fatal !== null || projection.filteredIds.length === 0) continue;
+    if (minChars > 0) {
+      const bounds = resolveBoundaries({
+        startRef,
+        endRef,
+        messages: input.messages,
+        state: input.state,
+        indexByMessageId: byId
+      });
+      let chars = 0;
+      for (const id of bounds.messageIds) {
+        const idx = byId?.get(id) ?? input.messages.findIndex((m2) => m2.id === id);
+        chars += idx >= 0 ? input.messages[idx]?.text?.length ?? 0 : 0;
+      }
+      if (chars < minChars) continue;
+    }
+    suggestions.push(`${startRef}..${endRef}`);
+  }
+  return suggestions;
+}
 function projectUnit(input) {
+  return projectUnitCore(input, true);
+}
+function projectUnitCore(input, suggestSubranges) {
   const warnings = input.warnings ?? [];
   let withdrawnIds = /* @__PURE__ */ new Set();
   let splitTurnCount = 0;
@@ -5257,11 +5318,19 @@ function projectUnit(input) {
   const userHitIds = directMessageIds.filter((id) => protectedUserIds.has(id));
   if (userHitIds.length > 0) {
     const hitRefs = userHitIds.map((id) => input.state.messageRefs.byRaw[id] ?? id).join(", ");
+    const subranges = foldableSubrangesAroundUserHits(
+      input,
+      userHitIds,
+      rangeMessageIds,
+      byId,
+      suggestSubranges
+    );
+    const remedy = subranges.length > 0 ? `Split the range around them; give a separate summary for each foldable subrange and resend: ${subranges.join(", ")}.` : "No foldable subrange remains in this request; shrink it to older messages or drop it.";
     return finish2({
       fatal: {
         kind: "split",
         error: new Error(
-          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} \u2014 recent user speech is never folded. Split the range around them: fold the messages before and after each user message as separate ranges, or shrink the range to exclude them. Nothing was compressed.`
+          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} \u2014 recent user speech is never folded. ${remedy} Nothing was compressed.`
         )
       }
     });
@@ -22376,7 +22445,7 @@ function resolveActivePack(adapter, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.1.9";
+    return "0.1.10";
   } catch {
     return "dev";
   }
@@ -23425,7 +23494,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.9" ? `billion-context-pi@${"0.1.9"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.10" ? `billion-context-pi@${"0.1.10"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -24843,7 +24912,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.9" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.10" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(true);
     } catch (e) {

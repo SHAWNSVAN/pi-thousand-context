@@ -135,10 +135,85 @@ export interface UnitProjection {
   isBlockBoundary: boolean;
 }
 
+/** Exact foldable subranges left after removing protected user refs from a
+ *  rejected span; each candidate is screened through the same projection. */
+function foldableSubrangesAroundUserHits(
+  input: UnitProjectionInput,
+  userHitIds: readonly string[],
+  rangeMessageIds: readonly string[],
+  byId: Map<string, number> | undefined,
+  suggestSubranges: boolean,
+): string[] {
+  if (!suggestSubranges) return [];
+  const hits = new Set(userHitIds);
+  const refOf = (id: string): string => input.state.messageRefs.byRaw[id] ?? id;
+  const segments: string[][] = [];
+  let current: string[] = [];
+  for (const id of rangeMessageIds) {
+    if (hits.has(id)) {
+      if (current.length > 0) segments.push(current);
+      current = [];
+    } else {
+      current.push(id);
+    }
+  }
+  if (current.length > 0) segments.push(current);
+
+  const minChars = input.config.compress.minCompressRange;
+  const suggestions: string[] = [];
+  for (const segment of segments) {
+    const startRef = refOf(segment[0]!);
+    const endRef = refOf(segment[segment.length - 1]!);
+    let projection: UnitProjection;
+    try {
+      projection = projectUnitCore(
+        {
+          messages: input.messages,
+          state: input.state,
+          config: input.config,
+          startRef,
+          endRef,
+          preExistingCoverage: input.preExistingCoverage,
+          protectedMessageIds: input.protectedMessageIds,
+          shared: input.shared,
+        },
+        false,
+      );
+    } catch {
+      continue;
+    }
+    if (projection.fatal !== null || projection.filteredIds.length === 0) continue;
+    if (minChars > 0) {
+      const bounds = resolveBoundaries({
+        startRef,
+        endRef,
+        messages: input.messages,
+        state: input.state,
+        indexByMessageId: byId,
+      });
+      let chars = 0;
+      for (const id of bounds.messageIds) {
+        const idx = byId?.get(id) ?? input.messages.findIndex((m) => m.id === id);
+        chars += idx >= 0 ? (input.messages[idx]?.text?.length ?? 0) : 0;
+      }
+      if (chars < minChars) continue;
+    }
+    suggestions.push(`${startRef}..${endRef}`);
+  }
+  return suggestions;
+}
+
 /** Read-only projection of one candidate range through the full apply
  * sequence. Never mutates `state`; never creates blocks. Throws
  * BoundaryNotFoundError when an endpoint ref cannot be resolved. */
 export function projectUnit(input: UnitProjectionInput): UnitProjection {
+  return projectUnitCore(input, true);
+}
+
+function projectUnitCore(
+  input: UnitProjectionInput,
+  suggestSubranges: boolean,
+): UnitProjection {
   const warnings = input.warnings ?? [];
   // Declared up front: every exit path (including the zone fatal below)
   // assembles the result through finish(), which reads these bindings.
@@ -357,16 +432,26 @@ export function projectUnit(input: UnitProjectionInput): UnitProjection {
     const hitRefs = userHitIds
       .map((id) => input.state.messageRefs.byRaw[id] ?? id)
       .join(", ");
+    const subranges = foldableSubrangesAroundUserHits(
+      input,
+      userHitIds,
+      rangeMessageIds,
+      byId,
+      suggestSubranges,
+    );
+    const remedy =
+      subranges.length > 0
+        ? `Split the range around them; give a separate summary for each foldable subrange and resend: ${subranges.join(", ")}.`
+        : "No foldable subrange remains in this request; shrink it to older messages or drop it.";
     return finish({
       fatal: {
         kind: "split",
         error: new Error(
-          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} — recent user speech is never folded. Split the range around them: fold the messages before and after each user message as separate ranges, or shrink the range to exclude them. Nothing was compressed.`,
+          `Range ${input.startRef}..${input.endRef} contains verbatim user message(s) ${hitRefs} — recent user speech is never folded. ${remedy} Nothing was compressed.`,
         ),
       },
     });
   }
-
 
   // filterProtectedToolMessages drops protected tool calls (and their paired
   // results) from the compressible set. They must also leave effectiveMessageIds,

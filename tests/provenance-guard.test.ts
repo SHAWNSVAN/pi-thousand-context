@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assignRefs, buildCompressibleRanges, computeProtectedRefs, createCore, createInitialState, defaultConfig, type CoreMessage } from "acp-kernel";
+import { assignRefs, buildCompressibleRanges, computeProtectedRefs, coveredMessageIds, createCore, createInitialState, defaultConfig, type CoreMessage } from "acp-kernel";
 import { attachVerifiedReadings, verifiedReadingsLine } from "../src/compress-tool.js";
 
 const SUMMARY = "A detailed summary retaining the original findings and decisions, long enough to pass the summary gate.";
@@ -16,6 +16,44 @@ function setup(messages: CoreMessage[]) {
 }
 const body = (n: number) => `body ${n} `.repeat(500);
 const asst = (id: string, n: number): CoreMessage => ({ id, role: "assistant", contentType: "text", text: body(n) });
+const user = (id: string): CoreMessage => ({ id, role: "user", contentType: "text", text: "exact user request", provenance: "user" });
+const toolCall = (id: string, callId: string): CoreMessage => ({ id, role: "assistant", contentType: "tool-call", toolName: "read", toolCallId: callId, text: '{"path":"a"}' });
+const toolResult = (id: string, callId: string, n: number): CoreMessage => ({ id, role: "tool", contentType: "tool-result", toolName: "read", toolCallId: callId, text: body(n) });
+
+function suggestedRanges(err: string): { startRef: string; endRef: string }[] {
+  const tail = err.split("give a separate summary for each foldable subrange and resend: ")[1];
+  if (!tail) return [];
+  const list = tail.split(". Nothing was compressed.")[0] ?? "";
+  return [...list.matchAll(/\b(m\d{5})\.\.(m\d{5})\b/g)].map((m) => ({
+    startRef: m[1]!,
+    endRef: m[2]!,
+  }));
+}
+
+function assertSuggestedRangesFold(
+  messages: CoreMessage[],
+  core: ReturnType<typeof createCore>,
+  state: ReturnType<typeof createInitialState>,
+  config: ReturnType<typeof defaultConfig>,
+  err: string,
+  expected: string[],
+) {
+  const ranges = suggestedRanges(err);
+  assert.deepEqual(ranges.map((r) => `${r.startRef}..${r.endRef}`), expected);
+  assert.match(err, /give a separate summary for each foldable subrange/);
+  const applied = core.applyCompression({
+    messages,
+    state,
+    config,
+    ranges: ranges.map((r) => ({ ...r, summary: SUMMARY })),
+  });
+  assert.equal(applied.result.errors.length, 0, applied.result.errors.join("; "));
+  assert.equal(applied.result.blocksCreated, ranges.length);
+  const covered = coveredMessageIds(applied.state);
+  for (const msg of messages) {
+    if (msg.provenance === "user") assert.ok(!covered.has(msg.id), `folded protected user ${msg.id}`);
+  }
+}
 
 test("range containing verbatim user message is rejected whole with ref + split hint", () => {
   const messages: CoreMessage[] = [
@@ -31,6 +69,91 @@ test("range containing verbatim user message is rejected whole with ref + split 
   assert.match(err, /m00002/);
   assert.match(err, /verbatim user/);
   assert.match(err, /Split the range/);
+  assertSuggestedRangesFold(messages, core, state, config, err, ["m00003..m00004"]);
+});
+
+test("protected user in the middle suggests exact foldable subranges on both sides", () => {
+  const messages: CoreMessage[] = [asst("a1", 1), asst("a2", 2), user("u1"), asst("a3", 3), asst("a4", 4)];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00005", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00003/);
+  assertSuggestedRangesFold(messages, core, state, config, err, ["m00001..m00002", "m00004..m00005"]);
+});
+
+test("protected user at the head suggests only the trailing foldable subrange", () => {
+  const messages: CoreMessage[] = [user("u1"), asst("a2", 2), asst("a3", 3)];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00003", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00001/);
+  assertSuggestedRangesFold(messages, core, state, config, err, ["m00002..m00003"]);
+});
+
+test("protected user at the tail suggests only the leading foldable subrange", () => {
+  const messages: CoreMessage[] = [asst("a1", 1), asst("a2", 2), user("u1")];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00003", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00003/);
+  assertSuggestedRangesFold(messages, core, state, config, err, ["m00001..m00002"]);
+});
+
+test("multiple protected users suggest every foldable segment between them", () => {
+  const messages: CoreMessage[] = [
+    asst("a1", 1), asst("a2", 2), user("u1"),
+    asst("a3", 3), asst("a4", 4), user("u2"),
+    asst("a5", 5), asst("a6", 6),
+  ];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00008", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00003, m00006/);
+  assertSuggestedRangesFold(messages, core, state, config, err, [
+    "m00001..m00002",
+    "m00004..m00005",
+    "m00007..m00008",
+  ]);
+});
+
+test("segments that would split a tool call/result pair are not suggested", () => {
+  const messages: CoreMessage[] = [
+    asst("a1", 1), asst("a2", 2), user("u1"),
+    toolCall("c1", "t1"), user("u2"), toolResult("r1", "t1", 3),
+    asst("a3", 4), asst("a4", 5),
+  ];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00008", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00003, m00005/);
+  assertSuggestedRangesFold(messages, core, state, config, err, ["m00001..m00002"]);
+});
+
+test("segments below the minimum foldable size are not suggested", () => {
+  const messages: CoreMessage[] = [asst("a1", 1), user("u1"), asst("a2", 2)];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00003", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00002/);
+  assert.match(err, /No foldable subrange remains/);
+  assert.deepEqual(suggestedRanges(err), []);
+});
+
+test("no foldable subrange when a protected user splits a tool pair with no other content", () => {
+  const messages: CoreMessage[] = [asst("a0a", 1), asst("a0b", 2), toolCall("c1", "t1"), user("u1"), toolResult("r1", "t1", 3)];
+  const { core, state, config } = setup(messages);
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00001", endRef: "m00005", summary: SUMMARY }] });
+  assert.equal(applied.result.blocksCreated, 0);
+  const err = applied.result.errors.join("\n");
+  assert.match(err, /verbatim user message\(s\) m00004/);
+  assert.match(err, /No foldable subrange remains/);
+  assert.deepEqual(suggestedRanges(err), []);
 });
 
 test("host-injected user-role message folds normally", () => {
