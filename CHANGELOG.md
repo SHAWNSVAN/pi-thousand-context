@@ -3,7 +3,7 @@
 Only this fork's changes. Earlier history:
 [kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.1.12
 
 - fix: when a `compress` range covers recent verbatim user messages, the rejection now lists the protected refs and gives the exact foldable subranges left after excluding them (screened by the same projection and integrity rules), so each subrange can be summarized and resent directly. The batch stays atomic and no user message is folded.
 
