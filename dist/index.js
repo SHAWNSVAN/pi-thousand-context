@@ -15431,11 +15431,164 @@ function applyResumeCleanup(entries, plan) {
 
 // src/state.ts
 import { promises as fs4 } from "fs";
+import { createHash as createHash3 } from "crypto";
 import * as path7 from "path";
 var STATE_SUFFIX = ".acp.json";
+var KNOWN_SIDECAR_KEYS = /* @__PURE__ */ new Set([
+  "schemaVersion",
+  "producer",
+  "activePack",
+  "prunedToolCallIds",
+  "blocks",
+  "messageRefs",
+  "tokenSnapshot",
+  "nudge",
+  "stats",
+  "absorbed",
+  "rules",
+  "nextRuleId",
+  "terminalStreak",
+  "emergencyTruncateLatch",
+  "nextBlockId",
+  "nextRunId"
+]);
+function sidecarExtras(parsed) {
+  const extras = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!KNOWN_SIDECAR_KEYS.has(key)) extras[key] = value;
+  }
+  return extras;
+}
 function stateFileFor(sessionFile) {
   if (sessionFile) return sessionFile + STATE_SUFFIX;
   return null;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isStringArray(value) {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+function isNonNegativeInteger(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+function isStringRecord(value) {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+}
+function isNumberRecord(value) {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === "number" && Number.isFinite(item));
+}
+function isValidBlock(value) {
+  if (!isRecord(value)) return false;
+  if (typeof value.blockId !== "string" || !/^b[0-9]+$/.test(value.blockId)) return false;
+  if (typeof value.runId !== "string") return false;
+  if (value.tier !== 1 && value.tier !== 2 && value.tier !== 3) return false;
+  if (value.topic !== void 0 && typeof value.topic !== "string") return false;
+  if (typeof value.summary !== "string") return false;
+  if (!isStringArray(value.directMessageIds)) return false;
+  if (!isStringArray(value.effectiveMessageIds)) return false;
+  if (!isStringArray(value.directBlockIds)) return false;
+  if (!isNonNegativeInteger(value.compressedTokens)) return false;
+  if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return false;
+  if (!isNonNegativeInteger(value.survivedCount)) return false;
+  if (value.generation !== "young" && value.generation !== "old") return false;
+  if (typeof value.active !== "boolean") return false;
+  if (value.expanded !== void 0 && typeof value.expanded !== "boolean") return false;
+  if (value.durationMs !== void 0 && (typeof value.durationMs !== "number" || !Number.isFinite(value.durationMs))) return false;
+  if (value.compressCallId !== void 0 && typeof value.compressCallId !== "string") return false;
+  if (value.startRef !== void 0 && typeof value.startRef !== "string") return false;
+  if (value.endRef !== void 0 && typeof value.endRef !== "string") return false;
+  return true;
+}
+function validateSidecar(value) {
+  if (!isRecord(value)) return { kind: "invalid", reason: "root-not-object" };
+  if (value.schemaVersion !== void 0) {
+    if (typeof value.schemaVersion !== "number" || !Number.isInteger(value.schemaVersion)) {
+      return { kind: "invalid", reason: "invalid-schema-version" };
+    }
+    if (value.schemaVersion > SIDECAR_SCHEMA_VERSION) {
+      return { kind: "newer", schemaVersion: value.schemaVersion };
+    }
+    if (value.schemaVersion !== SIDECAR_SCHEMA_VERSION) {
+      return { kind: "invalid", reason: `unsupported-schema-version:${value.schemaVersion}` };
+    }
+  }
+  if (value.messageRefs !== void 0) {
+    if (!isRecord(value.messageRefs) || !isStringRecord(value.messageRefs.byRaw) || !isStringRecord(value.messageRefs.byRef)) {
+      return { kind: "invalid", reason: "messageRefs-invalid" };
+    }
+  }
+  if (value.tokenSnapshot !== void 0 && !isNumberRecord(value.tokenSnapshot)) {
+    return { kind: "invalid", reason: "tokenSnapshot-invalid" };
+  }
+  if (value.nudge !== void 0 && !isRecord(value.nudge)) return { kind: "invalid", reason: "nudge-invalid" };
+  if (value.stats !== void 0 && !isRecord(value.stats)) return { kind: "invalid", reason: "stats-invalid" };
+  if (value.absorbed !== void 0 && !Array.isArray(value.absorbed)) return { kind: "invalid", reason: "absorbed-invalid" };
+  if (value.rules !== void 0 && !Array.isArray(value.rules)) return { kind: "invalid", reason: "rules-invalid" };
+  if (value.terminalStreak !== void 0 && !isNonNegativeInteger(value.terminalStreak)) {
+    return { kind: "invalid", reason: "terminalStreak-invalid" };
+  }
+  for (const key of ["nextRuleId", "nextBlockId", "nextRunId"]) {
+    const cursor = value[key];
+    if (cursor !== void 0 && (!isNonNegativeInteger(cursor) || cursor < 1)) {
+      return { kind: "invalid", reason: `${key}-invalid` };
+    }
+  }
+  if (!Array.isArray(value.blocks)) return { kind: "invalid", reason: "blocks-not-array" };
+  for (let i = 0; i < value.blocks.length; i++) {
+    if (!isValidBlock(value.blocks[i])) return { kind: "invalid", reason: `bad-block:${i}` };
+  }
+  return { kind: "valid", parsed: value };
+}
+function hashBytes(value) {
+  return createHash3("sha256").update(value).digest("hex");
+}
+function hashBody(value) {
+  return hashBytes(Buffer.from(value, "utf8"));
+}
+async function readFileWithSnapshot(file) {
+  let handle;
+  try {
+    handle = await fs4.open(file, "r");
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+  try {
+    const st2 = await handle.stat({ bigint: true });
+    const buffer = await handle.readFile();
+    return {
+      buffer,
+      snapshot: { hash: hashBytes(buffer), dev: st2.dev.toString(), ino: st2.ino.toString() }
+    };
+  } finally {
+    await handle.close().catch(() => void 0);
+  }
+}
+async function currentSnapshot(file) {
+  return (await readFileWithSnapshot(file))?.snapshot ?? null;
+}
+function sameSnapshot(a, b2) {
+  if (!a || !b2) return a === b2;
+  return a.hash === b2.hash && a.dev === b2.dev && a.ino === b2.ino;
+}
+async function readSidecarFile(file) {
+  let read;
+  try {
+    read = await readFileWithSnapshot(file);
+  } catch (e) {
+    return { kind: "read-error", error: e instanceof Error ? e.message : String(e) };
+  }
+  if (!read) return { kind: "missing" };
+  let value;
+  try {
+    value = JSON.parse(read.buffer.toString("utf8"));
+  } catch (e) {
+    return { kind: "parse-error", error: e instanceof Error ? e.message : String(e) };
+  }
+  const parsed = validateSidecar(value);
+  if (parsed.kind === "valid") return { kind: "valid", parsed: parsed.parsed, snapshot: read.snapshot };
+  return parsed;
 }
 async function readParentSessionPath(sessionFile) {
   try {
@@ -15467,7 +15620,16 @@ var SessionStateStore = class {
   prunedCallIds = /* @__PURE__ */ new Map();
   writes = /* @__PURE__ */ new Map();
   lastWritten = /* @__PURE__ */ new Map();
+  observed = /* @__PURE__ */ new Map();
+  protectedFiles = /* @__PURE__ */ new Map();
+  warned = /* @__PURE__ */ new Set();
   tmpSeq = 0;
+  warnOnce(file, event, fields = {}) {
+    const key = `${event}:${file}`;
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    logWarn("state", { event, file, ...fields });
+  }
   async load(sessionFile, sessionId) {
     const file = stateFileFor(sessionFile);
     const key = cacheKey(sessionFile, sessionId);
@@ -15475,31 +15637,38 @@ var SessionStateStore = class {
     if (cached) return cached.state;
     let state = createInitialState();
     let activePack;
+    let extras;
     let pruned = [];
+    let canInherit = true;
     if (file) {
-      try {
-        const raw = await fs4.readFile(file, "utf8");
-        const parsed = JSON.parse(raw);
-        if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > SIDECAR_SCHEMA_VERSION) {
-          logWarn("state", { event: "schema-newer", file, schemaVersion: parsed.schemaVersion, known: SIDECAR_SCHEMA_VERSION });
-        }
-        if (parsed && Array.isArray(parsed.blocks)) {
-          state = mergeInitialState(parsed);
-          if (typeof parsed.activePack === "string" && parsed.activePack) activePack = parsed.activePack;
-        }
-        pruned = readPrunedCallIds(parsed?.prunedToolCallIds);
-      } catch (e) {
-        const code = e.code;
-        if (code !== "ENOENT") {
-          logWarn("state", { event: "load-failed", file, error: e instanceof Error ? e.message : String(e) });
+      const read = await readSidecarFile(file);
+      if (read.kind === "missing") {
+        this.protectedFiles.delete(file);
+        this.observed.set(file, null);
+      } else if (read.kind === "valid") {
+        this.protectedFiles.delete(file);
+        this.observed.set(file, read.snapshot);
+        state = mergeInitialState(read.parsed);
+        if (typeof read.parsed.activePack === "string" && read.parsed.activePack) activePack = read.parsed.activePack;
+        extras = sidecarExtras(read.parsed);
+        pruned = readPrunedCallIds(read.parsed.prunedToolCallIds);
+      } else {
+        canInherit = false;
+        this.protectedFiles.set(file, read.kind);
+        if (read.kind === "newer") {
+          this.warnOnce(file, "schema-newer", { schemaVersion: read.schemaVersion, known: SIDECAR_SCHEMA_VERSION });
+        } else if (read.kind === "parse-error" || read.kind === "read-error") {
+          this.warnOnce(file, "load-failed", { error: read.error });
+        } else {
+          this.warnOnce(file, "invalid-structure", { reason: read.reason });
         }
       }
-      if (state.blocks.length === 0 && !state.emergencyTruncateLatch?.length && sessionFile) {
+      if (canInherit && state.blocks.length === 0 && !state.emergencyTruncateLatch?.length && sessionFile) {
         const parentState = await this.tryLoadParentState(sessionFile);
         if (parentState) state = parentState;
       }
     }
-    this.cache.set(key, { state, activePack });
+    this.cache.set(key, { state, activePack, extras });
     this.prunedCallIds.set(key, pruned);
     return state;
   }
@@ -15536,10 +15705,12 @@ var SessionStateStore = class {
     const key = cacheKey(sessionFile, sessionId);
     const prev = this.cache.get(key);
     const activePack = prev?.activePack;
-    this.cache.set(key, { state, activePack });
+    this.cache.set(key, { state, activePack, extras: prev?.extras });
     if (!file) return;
+    if (this.protectedFiles.has(file)) return;
     const dir = path7.dirname(file);
     const payload = {
+      ...prev?.extras ?? {},
       ...state,
       schemaVersion: SIDECAR_SCHEMA_VERSION,
       producer: sidecarProducer()
@@ -15550,6 +15721,25 @@ var SessionStateStore = class {
     const body = JSON.stringify(payload);
     const prevWrite = this.writes.get(file) ?? Promise.resolve();
     const write = prevWrite.then(async () => {
+      const expected = this.observed.has(file) ? this.observed.get(file) : null;
+      const refuseExternalChange = async () => {
+        let current;
+        try {
+          current = await currentSnapshot(file);
+        } catch (e) {
+          logWarn("state", { event: "save-check-failed", file, error: e instanceof Error ? e.message : String(e) });
+          return true;
+        }
+        if (sameSnapshot(current, expected)) return false;
+        logWarn("state", {
+          event: "external-change",
+          file,
+          expectedHash: expected?.hash ?? null,
+          currentHash: current?.hash ?? null
+        });
+        return true;
+      };
+      if (await refuseExternalChange()) return;
       if (this.lastWritten.get(file) === body) return;
       await fs4.mkdir(dir, { recursive: true }).catch((e) => {
         logError("state", { event: "save-mkdir-failed", dir, error: e instanceof Error ? e.message : String(e) });
@@ -15557,8 +15747,14 @@ var SessionStateStore = class {
       const tmp = path7.join(dir, `.acp-tmp-${path7.basename(file)}.${process.pid}.${++this.tmpSeq}`);
       try {
         await fs4.writeFile(tmp, body, "utf8");
+        if (await refuseExternalChange()) {
+          await fs4.rm(tmp, { force: true }).catch(() => void 0);
+          return;
+        }
+        const tmpStat = await fs4.stat(tmp, { bigint: true });
         await fs4.rename(tmp, file);
         this.lastWritten.set(file, body);
+        this.observed.set(file, { hash: hashBody(body), dev: tmpStat.dev.toString(), ino: tmpStat.ino.toString() });
       } catch (e) {
         logError("state", { event: "save-failed", file, error: e instanceof Error ? e.message : String(e) });
         await fs4.rm(tmp, { force: true }).catch(() => void 0);
@@ -15584,19 +15780,25 @@ var SessionStateStore = class {
       if (!parentJsonl) return void 0;
       const parentAcp = stateFileFor(parentJsonl);
       if (!parentAcp) return void 0;
-      try {
-        const raw = await fs4.readFile(parentAcp, "utf8");
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.blocks) && (parsed.blocks.length > 0 || readTruncationLatch(parsed.emergencyTruncateLatch).length > 0)) {
-          logInfo("state", { event: "inherited-parent-state", file: parentAcp, depth, blocks: parsed.blocks.length, tokensCompressed: parsed.stats?.tokensCompressed ?? 0 });
-          return mergeInitialState(parsed);
+      const read = await readSidecarFile(parentAcp);
+      if (read.kind === "missing") {
+        current = parentJsonl;
+        continue;
+      }
+      if (read.kind === "valid") {
+        if (read.parsed.blocks.length > 0 || readTruncationLatch(read.parsed.emergencyTruncateLatch).length > 0) {
+          logInfo("state", { event: "inherited-parent-state", file: parentAcp, depth, blocks: read.parsed.blocks.length, tokensCompressed: read.parsed.stats?.tokensCompressed ?? 0 });
+          return mergeInitialState(read.parsed);
         }
-      } catch (e) {
-        const code = e.code;
-        if (code !== "ENOENT") {
-          logWarn("state", { event: "parent-state-load-failed", file: parentAcp, error: e instanceof Error ? e.message : String(e) });
-          return void 0;
-        }
+      } else if (read.kind === "newer") {
+        this.warnOnce(parentAcp, "parent-schema-newer", { schemaVersion: read.schemaVersion, known: SIDECAR_SCHEMA_VERSION });
+        return void 0;
+      } else if (read.kind === "parse-error" || read.kind === "read-error") {
+        this.warnOnce(parentAcp, "parent-state-load-failed", { error: read.error });
+        return void 0;
+      } else {
+        this.warnOnce(parentAcp, "parent-invalid-structure", { reason: read.reason });
+        return void 0;
       }
       current = parentJsonl;
     }
@@ -22099,7 +22301,7 @@ import { writeFile, mkdir } from "fs/promises";
 import { existsSync as existsSync2, lstatSync, readlinkSync, realpathSync } from "fs";
 import { resolve, relative, isAbsolute as isAbsolute2, join as join9, basename as basename2, dirname as dirname7 } from "path";
 import { tmpdir, homedir as homedir6 } from "os";
-import { createHash as createHash3 } from "crypto";
+import { createHash as createHash4 } from "crypto";
 var AUTO_DIR = join9(homedir6() || tmpdir(), ".cache", "pi", "acp-decompress");
 var PREVIEW_CHARS = 600;
 var MESSAGE_INLINE_THRESHOLD = 2e3;
@@ -22190,7 +22392,7 @@ function resolveToFilePath(targetPath) {
 function messageFileStem(ref) {
   if (/^[A-Za-z0-9._-]{1,80}$/.test(ref)) return `msg-${ref}`;
   const readable = ref.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 40);
-  return `msg-${readable}-${createHash3("sha256").update(ref).digest("hex").slice(0, 10)}`;
+  return `msg-${readable}-${createHash4("sha256").update(ref).digest("hex").slice(0, 10)}`;
 }
 function autoFilePath(blockId) {
   return join9(AUTO_DIR, `${blockId}-${Date.now()}.txt`);
@@ -22760,8 +22962,8 @@ function makeCacheTool(runtime, overrides, prefixShapes) {
 }
 
 // src/prefix-shape.ts
-import { createHash as createHash4 } from "crypto";
-var shortHash = (text) => createHash4("sha256").update(text).digest("hex").slice(0, 8);
+import { createHash as createHash5 } from "crypto";
+var shortHash = (text) => createHash5("sha256").update(text).digest("hex").slice(0, 8);
 function stableStringify(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
@@ -24145,7 +24347,7 @@ function applyFoldAnchor(body, startRef, mode = "text") {
 }
 
 // src/tool-guardrails.ts
-import { createHash as createHash5 } from "crypto";
+import { createHash as createHash6 } from "crypto";
 import {
   isBashToolResult
 } from "@earendil-works/pi-coding-agent";
@@ -24196,7 +24398,7 @@ function canonicalStringify(value) {
 function repetitionFingerprint(toolName, input) {
   const payload = `${toolName}\0${canonicalStringify(input ?? {})}`;
   try {
-    return createHash5("sha1").update(payload).digest("hex");
+    return createHash6("sha1").update(payload).digest("hex");
   } catch {
     return `unhashable:${toolName}`;
   }

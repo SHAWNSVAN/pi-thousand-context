@@ -8,6 +8,7 @@ Only this fork's changes. Earlier history:
 - fix: the lean facade no longer registers an empty `acp_context` shell when the upstream extension registers no tools (disabled or proxy stand-down).
 - fix: `search_context` and `acp_status` enforce the same integer `limit` range (1–100) in both tool schema and execution entry.
 - fix: malformed percentages and non-finite `throttleRetry` values in `acp.json` now warn and fall back instead of producing NaN thresholds or unbounded retry settings; legal ratio, percent-string, and numeric-string forms remain accepted.
+- fix: a newer-schema, corrupt, or structurally invalid `.acp.json` sidecar (including parent sidecars) is kept byte-for-byte read-only with one warning and a safe in-memory state; valid parent state is still inherited without writing the parent, and saves refuse to overwrite a sidecar modified externally since load.
 
 ## 0.1.12
 

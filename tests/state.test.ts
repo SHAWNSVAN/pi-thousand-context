@@ -26,13 +26,15 @@ test("save then load round-trips state", async () => {
   const before = createInitialState();
   before.blocks.push({
     blockId: "b0",
-    runId: 0,
+    runId: "r1",
     tier: 1,
     generation: "young",
     active: true,
     summary: "alpha",
     directMessageIds: ["a", "b"],
     effectiveMessageIds: ["a", "b"],
+    directBlockIds: [],
+    compressedTokens: 100,
     survivedCount: 1,
     createdAt: 100,
   });
@@ -56,7 +58,7 @@ test("load merges forward-compat: missing fields filled from fresh state", async
   const dir = await tempDir();
   const file = path.join(dir, "session.json");
   // The store persists to `{sessionFile}.acp.json`; write a minimal legacy file there.
-  const minimal = { blocks: [{ blockId: "b0", active: true }], nextBlockId: 1 };
+  const minimal = { blocks: [makeBlock("b0")], nextBlockId: 1 };
   const { promises: fs } = await import("node:fs");
   await fs.writeFile(`${file}.acp.json`, JSON.stringify(minimal), "utf8");
 
@@ -95,7 +97,7 @@ async function writeAcpState(sessionFile: string, blocks: unknown[] = [], nextBl
 }
 
 function makeBlock(id: string) {
-  return { blockId: id, runId: 0, tier: 1, generation: "young", active: true, summary: `summary ${id}`, directMessageIds: ["msg-a"], effectiveMessageIds: ["msg-a"], survivedCount: 1, createdAt: Date.now() };
+  return { blockId: id, runId: "r0", tier: 1, generation: "young", active: true, summary: `summary ${id}`, directMessageIds: ["msg-a"], effectiveMessageIds: ["msg-a"], directBlockIds: [], compressedTokens: 100, survivedCount: 1, createdAt: Date.now() };
 }
 
 test("readParentSessionPath: returns parentSession from valid header", async () => {
@@ -184,7 +186,7 @@ test("chain walk: inherits grandparent when parent has no .acp.json", async () =
   const childJsonl = path.join(dir, "child.jsonl");
 
   await writeSessionHeader(grandparentJsonl);
-  await writeAcpState(grandparentJsonl, [makeBlock("gp0")], 2);
+  await writeAcpState(grandparentJsonl, [makeBlock("b9")], 2);
   await writeSessionHeader(parentJsonl, { parentSession: grandparentJsonl });
   await writeSessionHeader(childJsonl, { parentSession: parentJsonl });
 
@@ -192,7 +194,7 @@ test("chain walk: inherits grandparent when parent has no .acp.json", async () =
   const state = await store.load(childJsonl, "child-sid");
 
   assert.equal(state.blocks.length, 1);
-  assert.equal(state.blocks[0]!.blockId, "gp0");
+  assert.equal(state.blocks[0]!.blockId, "b9");
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -203,7 +205,7 @@ test("chain walk: parent with empty blocks continues to grandparent", async () =
   const childJsonl = path.join(dir, "child.jsonl");
 
   await writeSessionHeader(grandparentJsonl);
-  await writeAcpState(grandparentJsonl, [makeBlock("gp0")], 2);
+  await writeAcpState(grandparentJsonl, [makeBlock("b9")], 2);
   await writeSessionHeader(parentJsonl, { parentSession: grandparentJsonl });
   await writeAcpState(parentJsonl, [], 1);
   await writeSessionHeader(childJsonl, { parentSession: parentJsonl });
@@ -212,7 +214,7 @@ test("chain walk: parent with empty blocks continues to grandparent", async () =
   const state = await store.load(childJsonl, "child-sid");
 
   assert.equal(state.blocks.length, 1);
-  assert.equal(state.blocks[0]!.blockId, "gp0");
+  assert.equal(state.blocks[0]!.blockId, "b9");
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -222,15 +224,15 @@ test("load does not inherit when own state has blocks", async () => {
   const childJsonl = path.join(dir, "child.jsonl");
 
   await writeSessionHeader(parentJsonl);
-  await writeAcpState(parentJsonl, [makeBlock("parent-block")], 2);
+  await writeAcpState(parentJsonl, [makeBlock("b7")], 2);
   await writeSessionHeader(childJsonl, { parentSession: parentJsonl });
-  await writeAcpState(childJsonl, [makeBlock("child-block")], 2);
+  await writeAcpState(childJsonl, [makeBlock("b8")], 2);
 
   const store = new SessionStateStore();
   const state = await store.load(childJsonl, "child-sid");
 
   assert.equal(state.blocks.length, 1);
-  assert.equal(state.blocks[0]!.blockId, "child-block");
+  assert.equal(state.blocks[0]!.blockId, "b8");
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -277,10 +279,10 @@ test("in-memory sessions: distinct sessionIds stay isolated", async () => {
   const stateB = await store.load(undefined, "sid-B");
 
   const updatedA = { ...stateA };
-  updatedA.blocks.push(makeBlock("bA"));
+  updatedA.blocks.push(makeBlock("b1"));
   updatedA.nextBlockId = 2;
   const updatedB = { ...stateB };
-  updatedB.blocks.push(makeBlock("bB"));
+  updatedB.blocks.push(makeBlock("b2"));
   updatedB.nextBlockId = 3;
 
   await store.save(updatedA, undefined, "sid-A");
@@ -288,8 +290,8 @@ test("in-memory sessions: distinct sessionIds stay isolated", async () => {
 
   const reA = await store.load(undefined, "sid-A");
   const reB = await store.load(undefined, "sid-B");
-  assert.deepEqual(reA.blocks.map((b) => b.blockId), ["bA"]);
-  assert.deepEqual(reB.blocks.map((b) => b.blockId), ["bB"]);
+  assert.deepEqual(reA.blocks.map((b) => b.blockId), ["b1"]);
+  assert.deepEqual(reB.blocks.map((b) => b.blockId), ["b2"]);
   assert.equal(reA.nextBlockId, 2);
   assert.equal(reB.nextBlockId, 3);
 });

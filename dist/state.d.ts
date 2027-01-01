@@ -6,7 +6,11 @@ export declare class SessionStateStore {
     private prunedCallIds;
     private writes;
     private lastWritten;
+    private observed;
+    private protectedFiles;
+    private warned;
     private tmpSeq;
+    private warnOnce;
     load(sessionFile: string | undefined, sessionId: string): Promise<CompressionState>;
     getPrunedCallIds(sessionFile: string | undefined, sessionId: string): string[];
     addPrunedCallIds(state: CompressionState, ids: readonly string[], sessionFile: string | undefined, sessionId: string): Promise<string[]>;

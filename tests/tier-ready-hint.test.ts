@@ -12,7 +12,7 @@ import { tierReadyHint } from "../src/compress-tool.js";
 
 function block(id: string, tier: 1 | 2): CompressionBlock {
     return {
-        blockId: id, runId: 0, tier, generation: "young", active: true,
+        blockId: id, runId: "r0", tier, generation: "young", active: true,
         summary: `summary ${id}`, directMessageIds: [], effectiveMessageIds: [],
         directBlockIds: [], compressedTokens: 100, createdAt: 0, survivedCount: 0,
     };

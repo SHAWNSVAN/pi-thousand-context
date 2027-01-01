@@ -61,7 +61,7 @@ async function seedState(file: string, block: Record<string, unknown>) {
 }
 
 const seedBlock = (over: Record<string, unknown> = {}) => ({
-  blockId: "b0", runId: 0, tier: 1, generation: "young", active: true,
+  blockId: "b0", runId: "r0", tier: 1, generation: "young", active: true,
   summary: "compressed early history", directMessageIds: ["e1", "e2", "e3"],
   effectiveMessageIds: ["e1", "e2", "e3"], directBlockIds: [], compressedTokens: 60_000,
   survivedCount: 3, createdAt: Date.now(), compressCallId: "c1", ...over,
