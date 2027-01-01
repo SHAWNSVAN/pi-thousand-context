@@ -60,15 +60,27 @@ export const DEFAULT_THROTTLE_RETRY: ResolvedThrottleRetry = {
   backoffMode: "exponential",
 };
 
+function numericField(value: unknown, fallback: number, field: string): number {
+  if (value === undefined) return fallback;
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) {
+    console.warn(`[bcp] acp.json throttleRetry.${field} must be a finite number, got ${JSON.stringify(value)} — using ${fallback}`);
+    return fallback;
+  }
+  return n;
+}
+
 export function resolveThrottleRetry(cfg: boolean | ThrottleRetryConfig | undefined): ResolvedThrottleRetry {
   if (cfg === false) return { ...DEFAULT_THROTTLE_RETRY, enabled: false };
   const c = typeof cfg === "object" ? cfg : {};
-  const base = Math.max(1, Math.floor(c.baseDelayMs ?? DEFAULT_THROTTLE_RETRY.baseDelayMs));
-  const explicitMax = typeof c.maxDelayMs === "number" ? Math.floor(c.maxDelayMs) : undefined;
+  const base = Math.max(1, Math.floor(numericField(c.baseDelayMs, DEFAULT_THROTTLE_RETRY.baseDelayMs, "baseDelayMs")));
+  const explicitMax = c.maxDelayMs === undefined
+    ? undefined
+    : Math.floor(numericField(c.maxDelayMs, DEFAULT_THROTTLE_RETRY.maxDelayMs, "maxDelayMs"));
   const maxDelay = Math.max(base, explicitMax ?? DEFAULT_THROTTLE_RETRY.maxDelayMs);
   return {
     enabled: c.enabled !== false,
-    maxRetries: Math.max(1, Math.floor(c.maxRetries ?? DEFAULT_THROTTLE_RETRY.maxRetries)),
+    maxRetries: Math.max(1, Math.floor(numericField(c.maxRetries, DEFAULT_THROTTLE_RETRY.maxRetries, "maxRetries"))),
     baseDelayMs: base,
     maxDelayMs: maxDelay,
     backoffMode: c.backoffMode ?? "exponential",

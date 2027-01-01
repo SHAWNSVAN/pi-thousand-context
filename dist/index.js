@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-ZSNCL327.js";
+} from "./chunk-O5DWUSGC.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -10036,17 +10036,23 @@ function resolveConfig(adapter, liveContextLimit, provider, modelId, piCompactio
     config.compress.maxSummaryLength = preset.maxSummaryLength;
   }
   const c = resolveCompress(adapter.compress, provider, modelId);
-  config.nudge.minNudgeUsagePct = c.minNudgeUsagePct !== void 0 ? parsePercent(c.minNudgeUsagePct) : preset.minNudgeUsagePct;
+  const configuredMinNudge = c.minNudgeUsagePct !== void 0 ? parseConfiguredPercent(c.minNudgeUsagePct, "minNudgeUsagePct", true) : void 0;
+  config.nudge.minNudgeUsagePct = configuredMinNudge ?? preset.minNudgeUsagePct;
   if (c.maxContextLimit !== void 0) {
-    config.nudge.maxContextLimitPct = parsePercent(c.maxContextLimit);
-    config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    const pct3 = parseConfiguredPercent(c.maxContextLimit, "maxContextLimit", false);
+    if (pct3 !== void 0) {
+      config.nudge.maxContextLimitPct = pct3;
+      config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    }
   }
   if (c.emergencyThresholdPercent !== void 0) {
-    const pct3 = parsePercent(c.emergencyThresholdPercent);
-    config.nudge.emergencyThresholdPct = pct3;
-    config.truncate.threshold = pct3;
-    config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, pct3);
-    config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    const pct3 = parseConfiguredPercent(c.emergencyThresholdPercent, "emergencyThresholdPercent", false);
+    if (pct3 !== void 0) {
+      config.nudge.emergencyThresholdPct = pct3;
+      config.truncate.threshold = pct3;
+      config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, pct3);
+      config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    }
   }
   if (c.nudgeGrowthTokens !== void 0) {
     config.nudge.growthFloor = c.nudgeGrowthTokens;
@@ -10081,11 +10087,28 @@ function resolveConfig(adapter, liveContextLimit, provider, modelId, piCompactio
   }
   return config;
 }
+function parseConfiguredPercent(value, field, allowZero) {
+  const pct3 = parsePercent(value);
+  const valid = Number.isFinite(pct3) && pct3 <= 1 && (allowZero ? pct3 >= 0 : pct3 > 0);
+  if (!valid) {
+    console.warn(`[bcp] acp.json compress.${field} invalid (${JSON.stringify(value)}) \u2014 expected a ratio in ${allowZero ? "[0, 1]" : "(0, 1]"} or a percent string; ignoring`);
+    return void 0;
+  }
+  return pct3;
+}
 function parsePercent(v2) {
-  if (typeof v2 === "number") return v2;
+  if (typeof v2 === "number") return Number.isFinite(v2) ? v2 : NaN;
+  if (typeof v2 !== "string") return NaN;
   const s = v2.trim();
-  if (s.endsWith("%")) return Number(s.slice(0, -1)) / 100;
-  return Number(s);
+  if (!s) return NaN;
+  if (s.endsWith("%")) {
+    const head = s.slice(0, -1).trim();
+    if (!head) return NaN;
+    const n2 = Number(head);
+    return Number.isFinite(n2) ? n2 / 100 : NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
 }
 
 // src/log.ts
@@ -20161,7 +20184,13 @@ function toTokenNumber(raw) {
 }
 var DEFAULT_OUTPUT_HEADROOM_MAX_PCT = 0.25;
 function resolveOutputHeadroomCap(value) {
-  return value === void 0 ? DEFAULT_OUTPUT_HEADROOM_MAX_PCT : parsePercent(value);
+  if (value === void 0) return DEFAULT_OUTPUT_HEADROOM_MAX_PCT;
+  const pct3 = parsePercent(value);
+  if (!Number.isFinite(pct3) || pct3 < 0) {
+    console.warn(`[bcp] acp.json outputHeadroomMaxPct invalid (${JSON.stringify(value)}) \u2014 using ${DEFAULT_OUTPUT_HEADROOM_MAX_PCT}`);
+    return DEFAULT_OUTPUT_HEADROOM_MAX_PCT;
+  }
+  return pct3;
 }
 function reserveOutputHeadroom(window, maxOutput, capPct = 1) {
   if (Number.isFinite(window) && window > 0 && Number.isFinite(maxOutput) && maxOutput > 0 && maxOutput < window) {
@@ -21291,15 +21320,24 @@ var DEFAULT_THROTTLE_RETRY = {
   maxDelayMs: 3e5,
   backoffMode: "exponential"
 };
+function numericField(value, fallback, field) {
+  if (value === void 0) return fallback;
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) {
+    console.warn(`[bcp] acp.json throttleRetry.${field} must be a finite number, got ${JSON.stringify(value)} \u2014 using ${fallback}`);
+    return fallback;
+  }
+  return n;
+}
 function resolveThrottleRetry(cfg) {
   if (cfg === false) return { ...DEFAULT_THROTTLE_RETRY, enabled: false };
   const c = typeof cfg === "object" ? cfg : {};
-  const base = Math.max(1, Math.floor(c.baseDelayMs ?? DEFAULT_THROTTLE_RETRY.baseDelayMs));
-  const explicitMax = typeof c.maxDelayMs === "number" ? Math.floor(c.maxDelayMs) : void 0;
+  const base = Math.max(1, Math.floor(numericField(c.baseDelayMs, DEFAULT_THROTTLE_RETRY.baseDelayMs, "baseDelayMs")));
+  const explicitMax = c.maxDelayMs === void 0 ? void 0 : Math.floor(numericField(c.maxDelayMs, DEFAULT_THROTTLE_RETRY.maxDelayMs, "maxDelayMs"));
   const maxDelay = Math.max(base, explicitMax ?? DEFAULT_THROTTLE_RETRY.maxDelayMs);
   return {
     enabled: c.enabled !== false,
-    maxRetries: Math.max(1, Math.floor(c.maxRetries ?? DEFAULT_THROTTLE_RETRY.maxRetries)),
+    maxRetries: Math.max(1, Math.floor(numericField(c.maxRetries, DEFAULT_THROTTLE_RETRY.maxRetries, "maxRetries"))),
     baseDelayMs: base,
     maxDelayMs: maxDelay,
     backoffMode: c.backoffMode ?? "exponential"
@@ -22355,10 +22393,20 @@ function buildSearchDocs(ctx, state) {
   return [...blockDocs(state), ...messageDocs(msgs)];
 }
 
+// src/tool-limit.ts
+var TOOL_LIMIT_MIN = 1;
+var TOOL_LIMIT_MAX = 100;
+function assertToolLimit(limit) {
+  if (limit === void 0) return;
+  if (!Number.isInteger(limit) || limit < TOOL_LIMIT_MIN || limit > TOOL_LIMIT_MAX) {
+    throw new Error(`limit must be an integer between ${TOOL_LIMIT_MIN} and ${TOOL_LIMIT_MAX}`);
+  }
+}
+
 // src/search-tool.ts
 var SearchParams = typebox_exports.Object({
   query: typebox_exports.String({ description: "Keywords to locate detail folded into compressed summaries or historical messages." }),
-  limit: typebox_exports.Optional(typebox_exports.Number({ description: "Max results (default 10)." }))
+  limit: typebox_exports.Optional(typebox_exports.Integer({ minimum: TOOL_LIMIT_MIN, maximum: TOOL_LIMIT_MAX, description: "Max results (default 10)." }))
 });
 function makeSearchTool(runtime, overrides) {
   return applyToolPromptOverrides({
@@ -22386,6 +22434,7 @@ function makeSearchTool(runtime, overrides) {
   }, overrides);
 }
 async function handleSearch(args, runtime, ctx) {
+  assertToolLimit(args.limit);
   const { state } = await runtime.stateFor(ctx);
   const docs = buildSearchDocs(ctx, state);
   const msgCount = docs.filter((d2) => d2.kind === "message").length;
@@ -22445,7 +22494,7 @@ function resolveActivePack(adapter, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.1.12";
+    return "0.1.13";
   } catch {
     return "dev";
   }
@@ -22562,7 +22611,7 @@ var StatusParams = typebox_exports.Object({
   view: typebox_exports.Optional(typebox_exports.Union([typebox_exports.Literal("ranges"), typebox_exports.Literal("messages")], { description: 'For uncompressed scope: "ranges" (default) or "messages" (per-message listing).' })),
   tool: typebox_exports.Optional(typebox_exports.String({ description: 'Filter by tool name (e.g. "bash", "read"). Only for uncompressed+messages.' })),
   sort: typebox_exports.Optional(typebox_exports.Union([typebox_exports.Literal("size"), typebox_exports.Literal("time"), typebox_exports.Literal("tool"), typebox_exports.Literal("age")], { description: "Sort order. Default: size." })),
-  limit: typebox_exports.Optional(typebox_exports.Number({ description: "Max items to show (default: 30)." }))
+  limit: typebox_exports.Optional(typebox_exports.Integer({ minimum: TOOL_LIMIT_MIN, maximum: TOOL_LIMIT_MAX, description: "Max items to show (default: 30)." }))
 });
 function makeStatusTool(runtime, overrides) {
   return applyToolPromptOverrides({
@@ -22590,6 +22639,7 @@ function makeStatusTool(runtime, overrides) {
   }, overrides);
 }
 async function handleStatus(args, runtime, ctx) {
+  assertToolLimit(args.limit);
   const { state, coreMessages, entries } = await runtime.stateFor(ctx);
   const measurement = measureTurnInputs(runtime, ctx, { state, coreMessages, entries });
   const { config, sentTokens, imageTokens, fixedTokens, realPromptTokens: providerReal } = measurement;
@@ -23494,7 +23544,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.12" ? `billion-context-pi@${"0.1.12"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.13" ? `billion-context-pi@${"0.1.13"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -24912,7 +24962,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.12" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.13" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(true);
     } catch (e) {

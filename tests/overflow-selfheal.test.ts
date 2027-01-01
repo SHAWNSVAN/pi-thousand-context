@@ -316,3 +316,18 @@ test("resolveOutputHeadroomCap: unset → default, ratio/percent passthrough", (
   assert.equal(resolveOutputHeadroomCap(0), 0, "0 stays 0 (disable)");
   assert.equal(resolveOutputHeadroomCap(1), 1, "1 = legacy full reservation");
 });
+
+test("resolveOutputHeadroomCap: malformed percent warns and falls back to default", () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    assert.equal(resolveOutputHeadroomCap("25%%"), DEFAULT_OUTPUT_HEADROOM_MAX_PCT);
+    assert.equal(resolveOutputHeadroomCap(Number.NaN), DEFAULT_OUTPUT_HEADROOM_MAX_PCT);
+    assert.equal(resolveOutputHeadroomCap(-0.1), DEFAULT_OUTPUT_HEADROOM_MAX_PCT);
+    assert.equal(warnings.length, 3);
+    assert.ok(warnings.every((w) => w.includes("outputHeadroomMaxPct")));
+  } finally {
+    console.warn = originalWarn;
+  }
+});

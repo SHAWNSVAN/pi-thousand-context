@@ -484,25 +484,33 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
   }
   const c = resolveCompress(adapter.compress, provider, modelId);
   // Hard floor for soft nudges; read by the context hook in src/index.ts.
+  const configuredMinNudge = c.minNudgeUsagePct !== undefined
+    ? parseConfiguredPercent(c.minNudgeUsagePct, "minNudgeUsagePct", true)
+    : undefined;
   (config.nudge as unknown as Record<string, unknown>).minNudgeUsagePct =
-    c.minNudgeUsagePct !== undefined ? parsePercent(c.minNudgeUsagePct) : preset.minNudgeUsagePct;
+    configuredMinNudge ?? preset.minNudgeUsagePct;
   if (c.maxContextLimit !== undefined) {
-    config.nudge.maxContextLimitPct = parsePercent(c.maxContextLimit);
-    // The kernel's cold-start gate (minContextLimitPct, default 45%) is not
-    // exposed; a documented maxContextLimit below it would trip validateConfig
-    // every turn. Above max the pressure branch already fires, so clamping
-    // changes no nudge decision, only drops the warning.
-    config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    const pct = parseConfiguredPercent(c.maxContextLimit, "maxContextLimit", false);
+    if (pct !== undefined) {
+      config.nudge.maxContextLimitPct = pct;
+      // The kernel's cold-start gate (minContextLimitPct, default 45%) is not
+      // exposed; a documented maxContextLimit below it would trip validateConfig
+      // every turn. Above max the pressure branch already fires, so clamping
+      // changes no nudge decision, only drops the warning.
+      config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    }
   }
   if (c.emergencyThresholdPercent !== undefined) {
-    const pct = parsePercent(c.emergencyThresholdPercent);
-    config.nudge.emergencyThresholdPct = pct;
-    config.truncate.threshold = pct;
-    // validateConfig only warns when maxContextLimitPct exceeds the emergency
-    // threshold, and emergency truncation would then fire before the normal
-    // compress nudge. Pull the nudge thresholds down so they never overtake it.
-    config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, pct);
-    config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    const pct = parseConfiguredPercent(c.emergencyThresholdPercent, "emergencyThresholdPercent", false);
+    if (pct !== undefined) {
+      config.nudge.emergencyThresholdPct = pct;
+      config.truncate.threshold = pct;
+      // validateConfig only warns when maxContextLimitPct exceeds the emergency
+      // threshold, and emergency truncation would then fire before the normal
+      // compress nudge. Pull the nudge thresholds down so they never overtake it.
+      config.nudge.maxContextLimitPct = Math.min(config.nudge.maxContextLimitPct, pct);
+      config.nudge.minContextLimitPct = Math.min(config.nudge.minContextLimitPct, config.nudge.maxContextLimitPct);
+    }
   }
   if (c.nudgeGrowthTokens !== undefined) {
     config.nudge.growthFloor = c.nudgeGrowthTokens;
@@ -541,9 +549,27 @@ export function resolveConfig(adapter: AdapterConfig, liveContextLimit: number, 
   return config;
 }
 
+function parseConfiguredPercent(value: number | string, field: string, allowZero: boolean): number | undefined {
+  const pct = parsePercent(value);
+  const valid = Number.isFinite(pct) && pct <= 1 && (allowZero ? pct >= 0 : pct > 0);
+  if (!valid) {
+    console.warn(`[bcp] acp.json compress.${field} invalid (${JSON.stringify(value)}) — expected a ratio in ${allowZero ? "[0, 1]" : "(0, 1]"} or a percent string; ignoring`);
+    return undefined;
+  }
+  return pct;
+}
+
 export function parsePercent(v: number | string): number {
-  if (typeof v === "number") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== "string") return NaN;
   const s = v.trim();
-  if (s.endsWith("%")) return Number(s.slice(0, -1)) / 100;
-  return Number(s);
+  if (!s) return NaN;
+  if (s.endsWith("%")) {
+    const head = s.slice(0, -1).trim();
+    if (!head) return NaN;
+    const n = Number(head);
+    return Number.isFinite(n) ? n / 100 : NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
 }

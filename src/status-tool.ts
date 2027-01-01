@@ -7,13 +7,14 @@ import { buildStatusReport, defaultCountTokens, formatRanges, viableRanges } fro
 import { measureTurnInputs, displayTokenCount, adjustedTokenCount } from "./tokens.js";
 import { logThrow } from "./log.js";
 import { PROXY_STAND_DOWN_MESSAGE } from "./proxy-detect.js";
+import { TOOL_LIMIT_MAX, TOOL_LIMIT_MIN, assertToolLimit } from "./tool-limit.js";
 
 const StatusParams = Type.Object({
   scope: Type.Optional(Type.Union([Type.Literal("compressed"), Type.Literal("uncompressed")], { description: '"compressed" = drill into blocks; "uncompressed" = show visible messages/ranges. Default: overview.' })),
   view: Type.Optional(Type.Union([Type.Literal("ranges"), Type.Literal("messages")], { description: 'For uncompressed scope: "ranges" (default) or "messages" (per-message listing).' })),
   tool: Type.Optional(Type.String({ description: 'Filter by tool name (e.g. "bash", "read"). Only for uncompressed+messages.' })),
   sort: Type.Optional(Type.Union([Type.Literal("size"), Type.Literal("time"), Type.Literal("tool"), Type.Literal("age")], { description: "Sort order. Default: size." })),
-  limit: Type.Optional(Type.Number({ description: "Max items to show (default: 30)." })),
+  limit: Type.Optional(Type.Integer({ minimum: TOOL_LIMIT_MIN, maximum: TOOL_LIMIT_MAX, description: "Max items to show (default: 30)." })),
 });
 
 type StatusArgs = Static<typeof StatusParams>;
@@ -46,6 +47,7 @@ export function makeStatusTool(runtime: AcpRuntime, overrides?: ToolPromptOverri
 }
 
 async function handleStatus(args: StatusArgs, runtime: AcpRuntime, ctx: ExtensionContext): Promise<string> {
+  assertToolLimit(args.limit);
   const { state, coreMessages, entries } = await runtime.stateFor(ctx);
   const measurement = measureTurnInputs(runtime, ctx, { state, coreMessages, entries });
   const { config, sentTokens, imageTokens, fixedTokens, realPromptTokens: providerReal } = measurement;

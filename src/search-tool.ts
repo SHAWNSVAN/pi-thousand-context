@@ -6,10 +6,11 @@ import { applyToolPromptOverrides, type ToolPromptOverrides } from "./surface.js
 import { buildSearchDocs } from "./search-index.js";
 import { logThrow } from "./log.js";
 import { PROXY_STAND_DOWN_MESSAGE } from "./proxy-detect.js";
+import { TOOL_LIMIT_MAX, TOOL_LIMIT_MIN, assertToolLimit } from "./tool-limit.js";
 
 const SearchParams = Type.Object({
     query: Type.String({ description: "Keywords to locate detail folded into compressed summaries or historical messages." }),
-    limit: Type.Optional(Type.Number({ description: "Max results (default 10)." })),
+    limit: Type.Optional(Type.Integer({ minimum: TOOL_LIMIT_MIN, maximum: TOOL_LIMIT_MAX, description: "Max results (default 10)." })),
 });
 
 type SearchArgs = Static<typeof SearchParams>;
@@ -42,6 +43,7 @@ export function makeSearchTool(runtime: AcpRuntime, overrides?: ToolPromptOverri
 }
 
 async function handleSearch(args: SearchArgs, runtime: AcpRuntime, ctx: ExtensionContext): Promise<string> {
+    assertToolLimit(args.limit);
     const { state } = await runtime.stateFor(ctx);
     const docs = buildSearchDocs(ctx, state);
     const msgCount = docs.filter((d) => d.kind === "message").length;

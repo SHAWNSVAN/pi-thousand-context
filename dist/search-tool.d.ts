@@ -4,7 +4,7 @@ import type { AcpRuntime } from "./runtime.js";
 import { type ToolPromptOverrides } from "./surface.js";
 declare const SearchParams: Type.TObject<{
     query: Type.TString;
-    limit: Type.TOptional<Type.TNumber>;
+    limit: Type.TOptional<Type.TInteger>;
 }>;
 export declare function makeSearchTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides): ToolDefinition<typeof SearchParams>;
 export {};

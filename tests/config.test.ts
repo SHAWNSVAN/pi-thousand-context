@@ -6,6 +6,7 @@ import {
   resolveCompress,
   mergeCompress,
   resolveRepetitionGuard,
+  parsePercent,
   REPETITION_GUARD_DEFAULTS,
   selectWindowTier,
   type AdapterConfig,
@@ -478,4 +479,80 @@ test("missing or abnormal contextWindow/reserveTokens do not break threshold res
   assert.equal(badReserve.truncate.threshold, defaulted.truncate.threshold);
   const tinyWindow = resolveConfig({}, 1_000, undefined, undefined, { settings: {}, contextWindow: 1_000 });
   assert.equal(tinyWindow.truncate.threshold, 0.95, "window smaller than reserve is left alone");
+});
+
+test("resolveConfig: malformed percentages warn and fall back to effective thresholds", () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    const cfg = resolveConfig({ compress: {
+      minNudgeUsagePct: "85%%",
+      maxContextLimit: "85%%",
+      emergencyThresholdPercent: "85%%",
+    } }, 1_000_000);
+    assert.equal((cfg.nudge as unknown as { minNudgeUsagePct: number }).minNudgeUsagePct, 0.40);
+    assert.equal(cfg.nudge.maxContextLimitPct, 0.65);
+    assert.equal(cfg.nudge.emergencyThresholdPct, 0.85);
+    assert.equal(cfg.truncate.threshold, 0.85);
+    for (const value of [
+      (cfg.nudge as unknown as { minNudgeUsagePct: number }).minNudgeUsagePct,
+      cfg.nudge.maxContextLimitPct,
+      cfg.nudge.emergencyThresholdPct,
+      cfg.truncate.threshold,
+    ]) assert.ok(Number.isFinite(value));
+    for (const field of ["minNudgeUsagePct", "maxContextLimit", "emergencyThresholdPercent"]) {
+      assert.ok(warnings.some((w) => w.includes(field)), `warns for ${field}`);
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("resolveConfig: out-of-range percentages fall back; legal ratio/percent/numeric-string forms remain", () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    const bad = resolveConfig({ compress: {
+      minNudgeUsagePct: -0.1,
+      maxContextLimit: "150%",
+      emergencyThresholdPercent: "0%",
+    } }, 1_000_000);
+    assert.equal((bad.nudge as unknown as { minNudgeUsagePct: number }).minNudgeUsagePct, 0.40);
+    assert.equal(bad.nudge.maxContextLimitPct, 0.65);
+    assert.equal(bad.nudge.emergencyThresholdPct, 0.85);
+    assert.equal(bad.truncate.threshold, 0.85);
+    assert.equal(warnings.length, 3);
+
+    const good = resolveConfig({ compress: {
+      minNudgeUsagePct: "25%",
+      maxContextLimit: "60%",
+      emergencyThresholdPercent: "90%",
+    } }, 1_000_000);
+    assert.equal((good.nudge as unknown as { minNudgeUsagePct: number }).minNudgeUsagePct, 0.25);
+    assert.equal(good.nudge.maxContextLimitPct, 0.60);
+    assert.equal(good.nudge.emergencyThresholdPct, 0.90);
+    assert.equal(good.truncate.threshold, 0.90);
+
+    const legacy = resolveConfig({ compress: { maxContextLimit: "0.55", emergencyThresholdPercent: 0.8 } }, 1_000_000);
+    assert.equal(legacy.nudge.maxContextLimitPct, 0.55);
+    assert.equal(legacy.nudge.emergencyThresholdPct, 0.8);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("parsePercent: rejects malformed/non-finite input and keeps legal legacy forms", () => {
+  assert.equal(parsePercent("85%"), 0.85);
+  assert.equal(parsePercent(" 85 % "), 0.85);
+  assert.equal(parsePercent(0.85), 0.85);
+  assert.equal(parsePercent("0.85"), 0.85);
+  assert.equal(parsePercent("85%%"), NaN);
+  assert.equal(parsePercent("%"), NaN);
+  assert.equal(parsePercent(""), NaN);
+  assert.equal(parsePercent("abc"), NaN);
+  assert.equal(parsePercent(Number.NaN), NaN);
+  assert.equal(parsePercent(Number.POSITIVE_INFINITY), NaN);
+  assert.equal(parsePercent(true as unknown as number), NaN);
 });

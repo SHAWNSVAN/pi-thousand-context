@@ -7,7 +7,7 @@ declare const StatusParams: Type.TObject<{
     view: Type.TOptional<Type.TUnion<[Type.TLiteral<"ranges">, Type.TLiteral<"messages">]>>;
     tool: Type.TOptional<Type.TString>;
     sort: Type.TOptional<Type.TUnion<[Type.TLiteral<"size">, Type.TLiteral<"time">, Type.TLiteral<"tool">, Type.TLiteral<"age">]>>;
-    limit: Type.TOptional<Type.TNumber>;
+    limit: Type.TOptional<Type.TInteger>;
 }>;
 export declare function makeStatusTool(runtime: AcpRuntime, overrides?: ToolPromptOverrides): ToolDefinition<typeof StatusParams>;
 export {};

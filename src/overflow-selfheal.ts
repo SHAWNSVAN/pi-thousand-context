@@ -126,7 +126,13 @@ export const DEFAULT_OUTPUT_HEADROOM_MAX_PCT = 0.25;
  *  Shared by every headroom call site (context transform, /acp, acp_status)
  *  so they all measure against the SAME capped limit (issue #207/#267). */
 export function resolveOutputHeadroomCap(value: number | string | undefined): number {
-  return value === undefined ? DEFAULT_OUTPUT_HEADROOM_MAX_PCT : parsePercent(value);
+  if (value === undefined) return DEFAULT_OUTPUT_HEADROOM_MAX_PCT;
+  const pct = parsePercent(value);
+  if (!Number.isFinite(pct) || pct < 0) {
+    console.warn(`[bcp] acp.json outputHeadroomMaxPct invalid (${JSON.stringify(value)}) — using ${DEFAULT_OUTPUT_HEADROOM_MAX_PCT}`);
+    return DEFAULT_OUTPUT_HEADROOM_MAX_PCT;
+  }
+  return pct;
 }
 
 /**

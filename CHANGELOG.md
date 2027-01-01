@@ -3,6 +3,12 @@
 Only this fork's changes. Earlier history:
 [kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CHANGELOG.md).
 
+## 0.1.13
+
+- fix: the lean facade no longer registers an empty `acp_context` shell when the upstream extension registers no tools (disabled or proxy stand-down).
+- fix: `search_context` and `acp_status` enforce the same integer `limit` range (1–100) in both tool schema and execution entry.
+- fix: malformed percentages and non-finite `throttleRetry` values in `acp.json` now warn and fall back instead of producing NaN thresholds or unbounded retry settings; legal ratio, percent-string, and numeric-string forms remain accepted.
+
 ## 0.1.12
 
 - fix: when a `compress` range covers recent verbatim user messages, the rejection now lists the protected refs and gives the exact foldable subranges left after excluding them (screened by the same projection and integrity rules), so each subrange can be summarized and resent directly. The batch stays atomic and no user message is folded.

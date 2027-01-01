@@ -455,7 +455,7 @@ export function createLeanAcpExtension(
     });
 
     upstream(leanPi);
-    pi.registerTool(decorateWithCollapsedDisplay(facadeTool(tools)));
+    if (tools.size > 0) pi.registerTool(decorateWithCollapsedDisplay(facadeTool(tools)));
   };
 }
 

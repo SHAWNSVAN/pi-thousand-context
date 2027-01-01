@@ -107,6 +107,31 @@ test("resolveThrottleRetry: clamps", () => {
   assert.equal(resolveThrottleRetry({ baseDelayMs: 60_000, maxDelayMs: 120_000 }).maxDelayMs, 120_000, "explicit maxDelayMs is honored");
 });
 
+test("resolveThrottleRetry: non-finite/non-numeric values fall back to defaults and warn", () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    const r = resolveThrottleRetry({
+      maxRetries: Number.NaN,
+      baseDelayMs: Number.POSITIVE_INFINITY,
+      maxDelayMs: "not-a-number" as unknown as number,
+    });
+    assert.deepEqual(r, { enabled: true, maxRetries: 10, baseDelayMs: 60_000, maxDelayMs: 300_000, backoffMode: "exponential" });
+    assert.equal(warnings.length, 3);
+    assert.ok(warnings.some((w) => w.includes("maxRetries")));
+    assert.ok(warnings.some((w) => w.includes("baseDelayMs")));
+    assert.ok(warnings.some((w) => w.includes("maxDelayMs")));
+
+    const fromStrings = resolveThrottleRetry({ maxRetries: "7" as unknown as number });
+    assert.equal(fromStrings.maxRetries, 7, "numeric strings remain accepted");
+    const acpJsonGarbage = resolveThrottleRetry({ maxRetries: "many" as unknown as number });
+    assert.equal(acpJsonGarbage.maxRetries, 10, "non-numeric JSON strings fall back");
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test("throttleDelayMs: exponential with cap", () => {
   const r = resolveThrottleRetry(undefined);
   assert.equal(throttleDelayMs(1, r), 60_000);

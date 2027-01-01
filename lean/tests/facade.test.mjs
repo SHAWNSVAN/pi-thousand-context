@@ -614,3 +614,22 @@ test("compress prepareArguments chains an upstream prepareArguments first", () =
   const prepared = getTool(pi, "compress").prepareArguments({ legacyContent: JSON.stringify([RANGE]) });
   assert.deepEqual(prepared.content, [RANGE]);
 });
+
+test("does not register a facade when upstream registers no tools (disabled/proxy stand-down)", () => {
+  const pi = createPi();
+  createLeanAcpExtension(() => {})(pi);
+  assert.deepEqual(pi.tools, [], "empty upstream must not leave an acp_context shell");
+});
+
+test("BILLION_CONTEXT_PROXY stand-down registers no tools through the real upstream", () => {
+  const prev = process.env.BILLION_CONTEXT_PROXY;
+  process.env.BILLION_CONTEXT_PROXY = "1";
+  try {
+    const pi = createPi();
+    createLeanAcpExtension()(pi);
+    assert.deepEqual(pi.tools, [], "proxy takeover registers neither upstream nor facade tools");
+  } finally {
+    if (prev === undefined) delete process.env.BILLION_CONTEXT_PROXY;
+    else process.env.BILLION_CONTEXT_PROXY = prev;
+  }
+});
