@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-O5DWUSGC.js";
+} from "./chunk-Z23QTK4K.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -9889,12 +9889,15 @@ function resolveRepetitionGuard(adapter) {
   }
   return { enabled: true, warn: REPETITION_GUARD_DEFAULTS.warn, abort: REPETITION_GUARD_DEFAULTS.abort };
 }
+function nudgeGrowthOverride(value) {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : void 0;
+}
 function mergeCompress(global, provider, model) {
   return {
     maxContextLimit: model?.maxContextLimit ?? provider?.maxContextLimit ?? global?.maxContextLimit,
     minNudgeUsagePct: model?.minNudgeUsagePct ?? provider?.minNudgeUsagePct ?? global?.minNudgeUsagePct,
     emergencyThresholdPercent: model?.emergencyThresholdPercent ?? provider?.emergencyThresholdPercent ?? global?.emergencyThresholdPercent,
-    nudgeGrowthTokens: model?.nudgeGrowthTokens ?? provider?.nudgeGrowthTokens ?? global?.nudgeGrowthTokens,
+    nudgeGrowthTokens: nudgeGrowthOverride(model?.nudgeGrowthTokens) ?? nudgeGrowthOverride(provider?.nudgeGrowthTokens) ?? nudgeGrowthOverride(global?.nudgeGrowthTokens),
     minPressureBenefitTokens: model?.minPressureBenefitTokens ?? provider?.minPressureBenefitTokens ?? global?.minPressureBenefitTokens,
     reasoning: {
       drop: model?.reasoning?.drop ?? provider?.reasoning?.drop ?? global?.reasoning?.drop,
@@ -10111,6 +10114,983 @@ function parsePercent(v2) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+// src/messages.ts
+import { createHash as createHash2 } from "crypto";
+
+// src/tag-tokens.ts
+function formatTokens3(tokens) {
+  if (tokens < 1e3) return String(tokens);
+  if (tokens < 1e4) return `${(tokens / 1e3).toFixed(1)}K`;
+  return `${Math.round(tokens / 1e3)}K`;
+}
+function stableTagTokens(text) {
+  return formatTokens3(defaultCountTokens(text));
+}
+function rewriteTagTokens(tag, body) {
+  return tag.replace(/tokens="[^"]*"/, `tokens="${stableTagTokens(body)}"`);
+}
+
+// src/messages.ts
+var REF_TAG_SOURCE = "(?:<acp\\s[^>]*>m\\d{5,7}</acp>|\\[m\\d{1,7}\\])";
+var REF_TAG = new RegExp(`^${REF_TAG_SOURCE}\\s?\\n?`);
+var TRAILING_REF_TAG = new RegExp(`\\n*${REF_TAG_SOURCE}\\s*$`);
+var ACP_STATUS_CUSTOM_TYPE = "acp-status";
+var ACP_EXPORT_CUSTOM_TYPE = "acp-export";
+var ACP_RULE_CUSTOM_TYPE = "acp-rule";
+var ACP_NUDGE_CUSTOM_TYPE = "acp-nudge";
+var AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
+var AFFIX_PROVENANCE_VERSION = 1;
+var AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
+var AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
+var REFERENCE_FRAGMENT_SUFFIX = ":tc-ref-";
+function referenceFragmentIndex(id) {
+  const at = id.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX);
+  if (at <= 0) return null;
+  const tail = id.slice(at + REFERENCE_FRAGMENT_SUFFIX.length);
+  if (!/^\d+$/.test(tail)) return null;
+  return Number(tail);
+}
+function baseSessionEntryId(id) {
+  let base = id;
+  if (referenceFragmentIndex(base) !== null) {
+    base = base.slice(0, base.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX));
+  }
+  const hash = base.indexOf("#");
+  return hash > 0 ? base.slice(0, hash) : base;
+}
+function parseAffixProvenanceEntry(entry) {
+  const raw = entry;
+  if (raw.type !== "custom" || raw.customType !== AFFIX_PROVENANCE_CUSTOM_TYPE) return void 0;
+  const data = raw.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return void 0;
+  const rec = data;
+  if (rec.version !== AFFIX_PROVENANCE_VERSION) return void 0;
+  const prepend = rec.prepend;
+  const append = rec.append;
+  if (prepend !== void 0 && (typeof prepend !== "string" || prepend.length === 0)) return void 0;
+  if (append !== void 0 && (typeof append !== "string" || append.length === 0)) return void 0;
+  if (prepend === void 0 && append === void 0) return void 0;
+  return {
+    ...prepend !== void 0 ? { prepend } : {},
+    ...append !== void 0 ? { append } : {}
+  };
+}
+function affixEvidenceForEntry(entry, byId) {
+  let cursor = entry.parentId ?? null;
+  let steps = 0;
+  while (cursor && steps++ < 64) {
+    const parent = byId.get(cursor);
+    if (!parent) return void 0;
+    const raw = parent;
+    if (raw.type !== "custom") return void 0;
+    const evidence = parseAffixProvenanceEntry(parent);
+    if (evidence) return evidence;
+    cursor = raw.parentId ?? null;
+  }
+  return void 0;
+}
+function splitAffixMessage(text, evidence) {
+  const { prepend, append } = evidence;
+  if (!prepend && !append) return void 0;
+  if (prepend !== void 0 && !text.startsWith(prepend)) return void 0;
+  if (append !== void 0 && !text.endsWith(append)) return void 0;
+  const preLen = prepend?.length ?? 0;
+  const sufLen = append?.length ?? 0;
+  if (text.length <= preLen + sufLen) return void 0;
+  const body = text.slice(preLen, text.length - sufLen);
+  if (body.length === 0) return void 0;
+  return {
+    ...prepend !== void 0 ? { prepend } : {},
+    body,
+    ...append !== void 0 ? { append } : {}
+  };
+}
+var CONTEXT_EXCLUDED_CUSTOM_TYPES = /* @__PURE__ */ new Set([ACP_STATUS_CUSTOM_TYPE, ACP_EXPORT_CUSTOM_TYPE, ACP_RULE_CUSTOM_TYPE]);
+function isCustomMessageEntry(entry) {
+  if (entry.type !== "custom_message") return false;
+  if (entry.customType !== void 0 && CONTEXT_EXCLUDED_CUSTOM_TYPES.has(entry.customType)) return false;
+  return extractText(entry.content).length > 0;
+}
+function entriesToCoreMessages(entries) {
+  const out = [];
+  const byId = /* @__PURE__ */ new Map();
+  for (const entry of entries) byId.set(entry.id, entry);
+  for (const entry of entries) {
+    if (entry.type !== "message") {
+      if (isCustomMessageEntry(entry)) {
+        const text = extractText(entry.content);
+        if (text.length > 0) {
+          out.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
+        }
+      }
+      continue;
+    }
+    const cores = projectEntry(entry, byId);
+    out.push(...cores);
+  }
+  return withFacadeResultNames(out);
+}
+function projectEntry(entry, byId) {
+  const message = entry.message;
+  const evidence = message.role === "user" ? affixEvidenceForEntry(entry, byId) : void 0;
+  return projectMessage(entry.message, entry.id, evidence);
+}
+var FACADE_TOOL = "acp_context";
+function policyToolName(name, args) {
+  if (name !== FACADE_TOOL) return name;
+  const op = args?.op;
+  return typeof op === "string" && op.length > 0 && op !== "help" ? op : name;
+}
+function withFacadeResultNames(cores) {
+  let callNames;
+  let out = cores;
+  for (let i = 0; i < cores.length; i++) {
+    const c = cores[i];
+    if (c.contentType !== "tool-result" || c.toolName !== FACADE_TOOL || !c.toolCallId) continue;
+    callNames ??= new Map(
+      cores.flatMap((m2) => m2.contentType === "tool-call" && m2.toolCallId && m2.toolName ? [[m2.toolCallId, m2.toolName]] : [])
+    );
+    const name = callNames.get(c.toolCallId);
+    if (!name || name === FACADE_TOOL) continue;
+    if (out === cores) out = cores.slice();
+    out[i] = { ...c, toolName: name };
+  }
+  return out;
+}
+function isContextEdit(entry) {
+  return entry.type === "context_edit";
+}
+function applyContextEdits(entries) {
+  let edits;
+  for (const entry of entries) {
+    if (isContextEdit(entry)) {
+      const edit = entry;
+      (edits ??= /* @__PURE__ */ new Map()).set(edit.targetId, edit);
+    }
+  }
+  if (!edits) return entries;
+  const out = [];
+  for (const entry of entries) {
+    const edit = edits.get(entry.id);
+    if (!edit) out.push(entry);
+    else if (edit.replacement !== null) out.push(replaceEntryContent(entry, edit.replacement.content));
+  }
+  return out;
+}
+function replaceEntryContent(entry, content) {
+  if (entry.type === "message") {
+    const role = entry.message.role;
+    if (role !== "user" && role !== "assistant" && role !== "toolResult" && role !== "custom") return entry;
+    const next = (role === "assistant" || role === "toolResult") && typeof content === "string" ? [{ type: "text", text: content }] : content;
+    return { ...entry, message: { ...entry.message, content: next } };
+  }
+  if (entry.type === "custom_message") return { ...entry, content };
+  return entry;
+}
+var MAX_INCREMENTAL_ENTRIES = 64;
+var EntryProjectionCache = class {
+  count = 0;
+  firstId = null;
+  lastId = null;
+  cores = [];
+  byId = /* @__PURE__ */ new Map();
+  /** Project `entries`, reusing the previous turn's work when the array is a
+   *  structural extension of the last one seen. Returns a defensive copy: the
+   *  internal array is shared across turns, and callers hand it to kernel code
+   * that must never observe (or mutate) cross-turn state. */
+  project(entries) {
+    if (this.count > 0 && entries.length >= this.count && entries.length - this.count <= MAX_INCREMENTAL_ENTRIES && this.firstId !== null && this.lastId !== null && entries[0]?.id === this.firstId && entries[this.count - 1]?.id === this.lastId && !entries.slice(this.count).some(isContextEdit)) {
+      for (let i = this.count; i < entries.length; i++) {
+        const entry = entries[i];
+        this.byId.set(entry.id, entry);
+        if (entry.type === "message") {
+          this.cores.push(...projectEntry(entry, this.byId));
+        } else if (isCustomMessageEntry(entry)) {
+          const text = extractText(entry.content);
+          if (text.length > 0) this.cores.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
+        }
+      }
+      this.count = entries.length;
+      this.lastId = entries[entries.length - 1].id;
+      return withFacadeResultNames(this.cores.slice());
+    }
+    this.cores = entriesToCoreMessages(entries);
+    this.count = entries.length;
+    this.firstId = entries[0]?.id ?? null;
+    this.lastId = entries[entries.length - 1]?.id ?? null;
+    this.byId = new Map(entries.map((entry) => [entry.id, entry]));
+    return this.cores.slice();
+  }
+  /** Drop the cache (state rebuilt, session switched). */
+  reset() {
+    this.count = 0;
+    this.firstId = null;
+    this.lastId = null;
+    this.cores = [];
+    this.byId = /* @__PURE__ */ new Map();
+  }
+};
+var ORCA_RECEIPT_NOTICE = /^You have ([1-9]\d*) orchestration (message|messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
+function isOrcaReceiptNotice(text) {
+  const match = ORCA_RECEIPT_NOTICE.exec(text);
+  return match !== null && match[0] === text && match[1] === "1" === (match[2] === "message");
+}
+function splitReferenceMessage(text) {
+  const lines = [];
+  let start = 0;
+  while (start < text.length) {
+    const nl = text.indexOf("\n", start);
+    const end = nl < 0 ? text.length : nl + 1;
+    const raw = text.slice(start, end);
+    const content = raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+    lines.push({ start, end, content });
+    start = end;
+  }
+  const pairs = [];
+  let open = null;
+  let fenceChar = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const content = lines[i].content;
+    const fence = /^\s*(`{3,}|~{3,})/.exec(content);
+    if (fence) {
+      const marker = fence[1];
+      if (fenceChar === null) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar !== null) continue;
+    if (content === "[tc-reference]") {
+      if (open !== null) return null;
+      open = i;
+    } else if (content === "[/tc-reference]") {
+      if (open === null) return null;
+      pairs.push({ open, close: i });
+      open = null;
+    }
+  }
+  if (open !== null || pairs.length === 0) return null;
+  const pieces = [];
+  let cursor = 0;
+  for (const pair of pairs) {
+    const openLine = lines[pair.open];
+    const closeLine = lines[pair.close];
+    const openEnd = openLine.end;
+    const closeStart = closeLine.start;
+    const body = text.slice(openEnd, closeStart);
+    const sepLen = body.endsWith("\r\n") ? 2 : body.endsWith("\n") ? 1 : 0;
+    const refEnd = closeStart - sepLen;
+    const refText = text.slice(openEnd, refEnd);
+    if (refText.length === 0) return null;
+    if (openEnd > cursor) pieces.push({ text: text.slice(cursor, openEnd), reference: false });
+    pieces.push({ text: refText, reference: true });
+    cursor = refEnd;
+  }
+  if (cursor < text.length) pieces.push({ text: text.slice(cursor), reference: false });
+  return pieces;
+}
+function projectReferenceFragments(text, id) {
+  const pieces = splitReferenceMessage(text);
+  if (!pieces) return null;
+  return pieces.map((piece, index) => ({
+    id: index === 0 ? id : `${id}${REFERENCE_FRAGMENT_SUFFIX}${index}`,
+    role: "user",
+    contentType: "text",
+    text: piece.text,
+    provenance: "user",
+    originMessageId: id,
+    ...piece.reference ? { referenceSegment: true } : {}
+  }));
+}
+function projectMessage(message, id, affix) {
+  const msg = message;
+  const role = msg.role;
+  if (role === "user") {
+    const text = extractText(msg.content);
+    if (isOrcaReceiptNotice(text)) return [{ id, role: "user", contentType: "text", text, provenance: "host" }];
+    if (affix) {
+      const split = splitAffixMessage(text, affix);
+      if (split) {
+        const out = [];
+        if (split.prepend) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_PRE_SUFFIX}`, role: "user", contentType: "text", text: split.prepend, provenance: "host" });
+        }
+        out.push({ id, role: "user", contentType: "text", text: split.body, provenance: isOrcaReceiptNotice(split.body) ? "host" : "user" });
+        if (split.append) {
+          out.push({ id: `${id}${AFFIX_FRAGMENT_SUF_SUFFIX}`, role: "user", contentType: "text", text: split.append, provenance: "host" });
+        }
+        return out;
+      }
+      return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
+    }
+    const plain = typeof msg.content === "string" ? text : Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string" ? msg.content[0].text : null;
+    if (plain !== null) {
+      const fragments = projectReferenceFragments(plain, id);
+      if (fragments) return fragments;
+    }
+    return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
+  }
+  if (role === "toolResult") {
+    return [{
+      id,
+      role: "tool",
+      contentType: "tool-result",
+      toolName: msg.toolName,
+      toolCallId: msg.toolCallId,
+      text: extractText(msg.content)
+    }];
+  }
+  if (role === "assistant") {
+    const thinking = thinkingTokenCount(msg.content);
+    const thinkingField = thinking > 0 ? { thinkingTokens: thinking } : {};
+    const calls = allToolCalls(msg.content);
+    if (calls.length > 0) {
+      const textParts = extractText(msg.content);
+      if (calls.length === 1) {
+        const call = calls[0];
+        const argStr = stringifyArgs(call.arguments);
+        const text2 = argStr && textParts ? `${textParts}
+${argStr}` : argStr || textParts;
+        return [{ id, role: "assistant", contentType: "tool-call", toolName: policyToolName(call.name, call.arguments), toolCallId: call.id, text: text2, ...thinkingField }];
+      }
+      return calls.map((call, i) => {
+        const argStr = stringifyArgs(call.arguments);
+        return {
+          id: `${id}#${call.id}`,
+          role: "assistant",
+          contentType: "tool-call",
+          toolName: policyToolName(call.name, call.arguments),
+          toolCallId: call.id,
+          text: argStr || textParts,
+          ...i === 0 ? thinkingField : {}
+        };
+      });
+    }
+    const text = extractText(msg.content);
+    if (!text.trim()) return [];
+    return [{ id, role: "assistant", contentType: "text", text, ...thinkingField }];
+  }
+  const customText = extractText(msg.content) || fallbackText(msg);
+  return customText.length > 0 ? [{ id, role: "user", contentType: "text", text: customText, provenance: "host" }] : [];
+}
+function fallbackText(msg) {
+  const parts = [];
+  if (msg.command) parts.push(`$ ${msg.command}`);
+  const out = extractText(msg.output);
+  if (out) parts.push(out);
+  if (msg.summary) parts.push(msg.summary);
+  return parts.join("\n").trim();
+}
+function stringifyArgs(args) {
+  if (!args) return "";
+  if (typeof args === "string") return args;
+  return safeStringify(args);
+}
+function extractText(content) {
+  if (typeof content === "string") return stripRefTag(content);
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    const b2 = block;
+    if (b2.type === "text" && typeof b2.text === "string") parts.push(stripRefTag(b2.text));
+  }
+  return parts.join("\n");
+}
+function thinkingTokenCount(content) {
+  if (!Array.isArray(content)) return 0;
+  const parts = [];
+  for (const block of content) {
+    const b2 = block;
+    if (b2.type === "thinking" && typeof b2.thinking === "string") parts.push(b2.thinking);
+  }
+  return parts.length > 0 ? defaultCountTokens(parts.join("\n")) : 0;
+}
+function stripRefTag(text) {
+  return text.replace(REF_TAG, "").replace(TRAILING_REF_TAG, "");
+}
+function countImageBlocks(content) {
+  if (!Array.isArray(content)) return 0;
+  let n = 0;
+  for (const block of content) {
+    const b2 = block;
+    if (b2?.type === "image") n++;
+  }
+  return n;
+}
+var TRUNCATION_MARKER2 = "[truncated for context space]";
+function allToolCalls(content) {
+  if (!Array.isArray(content)) return [];
+  const calls = [];
+  for (const block of content) {
+    const b2 = block;
+    if (b2.type === "toolCall" && b2.name) calls.push({ name: b2.name, id: b2.id ?? "", arguments: b2.arguments });
+  }
+  return calls;
+}
+function safeStringify(value) {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+function affixFragmentOf(coreId) {
+  if (coreId.endsWith(AFFIX_FRAGMENT_PRE_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_PRE_SUFFIX.length), kind: "pre" };
+  }
+  if (coreId.endsWith(AFFIX_FRAGMENT_SUF_SUFFIX)) {
+    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_SUF_SUFFIX.length), kind: "suf" };
+  }
+  return null;
+}
+function coreBodyAndTag(coreText) {
+  const match = coreText.match(REF_TAG);
+  if (!match) return { tag: null, body: coreText };
+  return { tag: match[0], body: coreBodyOf(coreText, match[0]) };
+}
+function reconstructAffixMessage(original, group) {
+  const order = ["pre", "body", "suf"];
+  let text = "";
+  let bodyTag = null;
+  let firstTag = null;
+  for (const kind of order) {
+    const core = group.get(kind);
+    if (!core) continue;
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (kind === "body" && parsed.tag) bodyTag = parsed.tag;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const tag = bodyTag ?? firstTag;
+  const stableTag = tag ? rewriteTagTokens(tag, text) : null;
+  const finalText = stableTag ? text.length > 0 ? `${text}
+
+${stableTag}` : stableTag : text;
+  const base = original;
+  if (typeof base.content === "string") {
+    return { ...original, content: finalText };
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks = [];
+    for (const block of base.content) {
+      const b2 = block;
+      if (b2?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...block, text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text", text: finalText });
+    return { ...original, content: blocks };
+  }
+  return { ...original, content: finalText };
+}
+function reconstructReferenceMessage(original, fragments) {
+  let text = "";
+  let firstTag = null;
+  for (const core of fragments) {
+    const parsed = coreBodyAndTag(core.text ?? "");
+    text += parsed.body;
+    if (!firstTag && parsed.tag) firstTag = parsed.tag;
+  }
+  const stableTag = firstTag ? rewriteTagTokens(firstTag, text) : null;
+  const finalText = stableTag ? text.length > 0 ? `${text}
+
+${stableTag}` : stableTag : text;
+  const base = original;
+  if (typeof base.content === "string") {
+    return { ...original, content: finalText };
+  }
+  if (Array.isArray(base.content)) {
+    let replaced = false;
+    const blocks = [];
+    for (const block of base.content) {
+      const b2 = block;
+      if (b2?.type === "text") {
+        if (!replaced) {
+          blocks.push({ ...block, text: finalText });
+          replaced = true;
+        }
+      } else {
+        blocks.push(block);
+      }
+    }
+    if (!replaced) blocks.unshift({ type: "text", text: finalText });
+    return { ...original, content: blocks };
+  }
+  return { ...original, content: finalText };
+}
+function coreOutToAgentMessages(coreOut, originalById) {
+  const out = [];
+  const emittedSplit = /* @__PURE__ */ new Set();
+  const kernelTextByCallId = /* @__PURE__ */ new Map();
+  for (const core of coreOut) {
+    if (core.contentType === "tool-call" && core.toolCallId && core.text) {
+      kernelTextByCallId.set(core.toolCallId, core.text);
+    }
+  }
+  const referenceGroups = /* @__PURE__ */ new Map();
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    const origin = core.originMessageId;
+    if (!origin) continue;
+    const original = originalById.get(origin);
+    if (!original || original.role !== "user") continue;
+    const group = referenceGroups.get(origin) ?? [];
+    group.push(core);
+    referenceGroups.set(origin, group);
+  }
+  for (const group of referenceGroups.values()) {
+    group.sort(
+      (a, b2) => (referenceFragmentIndex(a.id) ?? 0) - (referenceFragmentIndex(b2.id) ?? 0)
+    );
+  }
+  const affixGroups = /* @__PURE__ */ new Map();
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    const frag = affixFragmentOf(core.id);
+    if (!frag) continue;
+    const original = originalById.get(frag.baseId);
+    if (!original || original.role !== "user") continue;
+    const group = affixGroups.get(frag.baseId) ?? /* @__PURE__ */ new Map();
+    group.set(frag.kind, core);
+    affixGroups.set(frag.baseId, group);
+  }
+  if (affixGroups.size > 0) {
+    for (const core of coreOut) {
+      if (core.id.startsWith("acp_summary_")) continue;
+      const group = affixGroups.get(core.id);
+      if (group) group.set("body", core);
+    }
+  }
+  for (const core of coreOut) {
+    if (core.id.startsWith("acp_summary_")) continue;
+    if (core.originMessageId && referenceGroups.has(core.originMessageId)) {
+      const origin = core.originMessageId;
+      if (emittedSplit.has(origin)) continue;
+      emittedSplit.add(origin);
+      const original2 = originalById.get(origin);
+      const group = referenceGroups.get(origin);
+      if (original2 && group) out.push(reconstructReferenceMessage(original2, group));
+      continue;
+    }
+    const frag = affixFragmentOf(core.id);
+    if (frag) {
+      if (emittedSplit.has(frag.baseId)) continue;
+      emittedSplit.add(frag.baseId);
+      const original2 = originalById.get(frag.baseId);
+      const group = affixGroups.get(frag.baseId);
+      if (original2 && group) out.push(reconstructAffixMessage(original2, group));
+      continue;
+    }
+    if (affixGroups.has(core.id)) {
+      if (emittedSplit.has(core.id)) continue;
+      emittedSplit.add(core.id);
+      const original2 = originalById.get(core.id);
+      const group = affixGroups.get(core.id);
+      if (original2) out.push(reconstructAffixMessage(original2, group));
+      continue;
+    }
+    const hashIdx = core.id.indexOf("#");
+    if (hashIdx < 0) {
+      const original2 = originalById.get(core.id);
+      if (original2) out.push(patchRefTag(original2, core));
+      continue;
+    }
+    const baseId = core.id.substring(0, hashIdx);
+    if (emittedSplit.has(baseId)) continue;
+    emittedSplit.add(baseId);
+    const original = originalById.get(baseId);
+    if (!original) continue;
+    const survivingCallIds = new Set(
+      coreOut.filter((c) => c.id.startsWith(`${baseId}#`) && !c.id.startsWith("acp_summary_")).map((c) => c.toolCallId).filter((id) => !!id)
+    );
+    out.push(reconstructToolCallMessage(original, core, survivingCallIds, kernelTextByCallId));
+  }
+  return out;
+}
+function compactedArgsFrom(kernelText, originalArgs) {
+  if (!kernelText) return null;
+  const start = kernelText.indexOf("{");
+  if (start < 0) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(kernelText.slice(start));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (safeStringify(parsed) === safeStringify(originalArgs)) return null;
+  return parsed;
+}
+function syncToolCallArgs(blocks, kernelTextFor) {
+  let changed = false;
+  const out = blocks.map((block) => {
+    const b2 = block;
+    if (b2.type !== "toolCall" || !b2.id) return block;
+    const compacted = compactedArgsFrom(kernelTextFor(b2.id), b2.arguments);
+    if (compacted === null) return block;
+    changed = true;
+    return { ...b2, arguments: compacted };
+  });
+  return changed ? out : blocks;
+}
+function reconstructToolCallMessage(original, firstCore, survivingCallIds, kernelTextByCallId) {
+  const base = original;
+  const match = firstCore.text ? firstCore.text.match(REF_TAG) : null;
+  const tag = match ? match[0] : null;
+  if (base.role === "assistant" || !tag) {
+    const rawBlocks2 = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
+    const filtered2 = rawBlocks2.filter((block) => {
+      const b2 = block;
+      if (b2.type === "toolCall") return survivingCallIds.has(b2.id ?? "");
+      return true;
+    });
+    const peeled2 = syncToolCallArgs(
+      peelRefTagBlocks(filtered2),
+      (callId) => kernelTextByCallId.get(callId)
+    );
+    return { ...original, content: peeled2 };
+  }
+  const rawBlocks = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
+  const filtered = rawBlocks.filter((block) => {
+    const b2 = block;
+    if (b2.type === "toolCall") return survivingCallIds.has(b2.id ?? "");
+    return true;
+  });
+  const peeled = syncToolCallArgs(
+    peelRefTagBlocks(filtered),
+    (callId) => kernelTextByCallId.get(callId)
+  );
+  const stableTag = rewriteTagTokens(tag, coreBodyOf(firstCore.text ?? "", tag));
+  const lastTextIdx = [...peeled].reverse().findIndex((b2) => b2.type === "text");
+  if (lastTextIdx >= 0) {
+    const idx = peeled.length - 1 - lastTextIdx;
+    const lastBlock = peeled[idx];
+    const baseText = lastBlock.text ?? "";
+    peeled[idx] = { ...lastBlock, text: baseText.length > 0 ? `${baseText}
+
+${stableTag}` : stableTag };
+    return { ...original, content: peeled };
+  }
+  return { ...original, content: [{ type: "text", text: stableTag }, ...peeled] };
+}
+function coreBodyOf(coreText, tag) {
+  const tagCore = tag.replace(/\s+$/, "");
+  let bodyStart = tagCore.length;
+  if (coreText.charAt(bodyStart) === "\n") bodyStart += 1;
+  return coreText.slice(bodyStart);
+}
+function patchRefTag(original, core) {
+  const base = original;
+  if (base.role === "assistant") {
+    if (core.contentType === "tool-call" && core.toolCallId) {
+      const rawBlocks2 = Array.isArray(base.content) ? base.content : [];
+      const synced = syncToolCallArgs(
+        rawBlocks2,
+        (callId) => callId === core.toolCallId ? core.text : void 0
+      );
+      if (synced !== rawBlocks2) {
+        return { ...original, content: synced };
+      }
+    }
+    const truncatedBody = truncatedCoreBody(core, extractText(base.content));
+    return truncatedBody === null ? original : rebuildBodyFromCore(original, truncatedBody);
+  }
+  const match = core.text ? core.text.match(REF_TAG) : null;
+  const tag = match ? match[0] : null;
+  if (!tag) {
+    const coreBody2 = stripRefTag(core.text ?? "");
+    const originalBody2 = extractText(base.content);
+    if (coreBody2 === originalBody2) return original;
+    return rebuildBodyFromCore(original, coreBody2);
+  }
+  const coreBody = coreBodyOf(core.text ?? "", tag);
+  const originalBody = extractText(base.content);
+  const trimEnd = (s) => s.replace(/\s+$/, "");
+  if (coreBody && trimEnd(coreBody) !== trimEnd(originalBody)) {
+    return rebuildBodyFromCore(original, coreBody, rewriteTagTokens(tag, coreBody));
+  }
+  const stableTag = rewriteTagTokens(tag, originalBody);
+  const rawBlocks = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
+  const peeled = peelRefTagBlocks(rawBlocks);
+  const newBlocks = [...peeled];
+  let injected = false;
+  for (let i = newBlocks.length - 1; i >= 0; i--) {
+    const b2 = newBlocks[i];
+    if (b2?.type === "text" && typeof b2.text === "string" && b2.text.length > 0) {
+      const baseText = b2.text.replace(/\n*$/, "");
+      newBlocks[i] = { ...b2, text: `${baseText}
+
+${stableTag}` };
+      injected = true;
+      break;
+    }
+  }
+  if (injected) {
+    return { ...original, content: newBlocks };
+  }
+  return {
+    ...original,
+    content: [...peeled, { type: "text", text: stableTag }]
+  };
+}
+function truncatedCoreBody(core, originalBody) {
+  const body = stripRefTag(core.text ?? "");
+  if (!body.includes(TRUNCATION_MARKER2) || originalBody.includes(TRUNCATION_MARKER2)) return null;
+  return body;
+}
+function protectLatestUserMessage(inMessages, outMessages, config, tokenCount) {
+  let latest;
+  for (let i = inMessages.length - 1; i >= 0; i--) {
+    const msg = inMessages[i];
+    if (msg.role === "user" && msg.provenance !== "host") {
+      latest = msg;
+      break;
+    }
+  }
+  if (!latest) {
+    for (let i = inMessages.length - 1; i >= 0; i--) {
+      if (inMessages[i].role === "user") {
+        latest = inMessages[i];
+        break;
+      }
+    }
+  }
+  if (!latest) return { messages: outMessages, remainingTokens: tokenCount };
+  const latestOrigin = latest.originMessageId ?? latest.id;
+  const latestFragments = inMessages.filter(
+    (m2) => m2.role === "user" && (latest.provenance === "host" || m2.provenance !== "host") && (m2.originMessageId ?? m2.id) === latestOrigin
+  );
+  const truncated = [];
+  for (const original of latestFragments) {
+    const at = outMessages.findIndex((m2) => m2.id === original.id);
+    if (at < 0) continue;
+    const out = outMessages[at];
+    if (truncatedCoreBody(out, original.text ?? "") !== null) {
+      truncated.push({ at, out, original });
+    }
+  }
+  if (truncated.length === 0) {
+    return { messages: outMessages, remainingTokens: tokenCount };
+  }
+  const truncatedIds = new Set(truncated.map((t) => t.out.id));
+  const originalById = new Map(inMessages.map((m2) => [m2.id, m2.text ?? ""]));
+  let savedByOthers = 0;
+  for (const m2 of outMessages) {
+    if (truncatedIds.has(m2.id)) continue;
+    const before = originalById.get(m2.id);
+    if (before === void 0 || truncatedCoreBody(m2, before) === null) continue;
+    savedByOthers += defaultCountTokens(before) - defaultCountTokens(stripRefTag(m2.text ?? ""));
+  }
+  const hidden = outMessages.slice();
+  const restored = truncated.map(({ at, out, original }) => {
+    const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
+    hidden[at] = { ...out, text: "" };
+    return { at, core: { ...out, text: `${tag}${original.text ?? ""}` } };
+  });
+  const pending = tokenCount - savedByOthers;
+  const trunc = truncateLargeToolOutputs(hidden, pending, config, defaultCountTokens, {
+    protectRecentMessages: config.preserveRecentMessages,
+    includeTextMessages: true
+  });
+  const messages = trunc.messages.slice();
+  for (const r of restored) messages[r.at] = r.core;
+  return { messages, restoredId: latest.id, remainingTokens: pending - trunc.savedTokens };
+}
+function rememberEmergencyTruncation(inMessages, outMessages, state) {
+  const outById = new Map(outMessages.map((m2) => [m2.id, m2]));
+  const restoredRefs = /* @__PURE__ */ new Set();
+  const restoredFingerprints = /* @__PURE__ */ new Set();
+  const additions = [];
+  for (const m2 of inMessages) {
+    const out = outById.get(m2.id);
+    if (!out) continue;
+    const ref = state.messageRefs.byRaw[m2.id];
+    if (ref === void 0) continue;
+    const fingerprint = createHash2("sha256").update(m2.text ?? "").digest("hex");
+    const clipped = truncatedCoreBody(out, m2.text ?? "");
+    if (clipped !== null) {
+      additions.push({ ref, text: clipped, fingerprint });
+    } else if (stripRefTag(out.text ?? "") === (m2.text ?? "")) {
+      if (ref !== "BLOCKED") restoredRefs.add(ref);
+      restoredFingerprints.add(fingerprint);
+    }
+  }
+  const keyOf = (e) => e.ref === "BLOCKED" ? `fp:${e.fingerprint}` : e.ref;
+  const kept = (state.emergencyTruncateLatch ?? []).filter(
+    (e) => e.ref === "BLOCKED" ? e.fingerprint === void 0 || !restoredFingerprints.has(e.fingerprint) : !restoredRefs.has(e.ref)
+  );
+  const keptKeys = new Set(kept.map(keyOf));
+  for (const add of additions) {
+    if (!keptKeys.has(keyOf(add))) kept.push(add);
+  }
+  const bounded = kept.slice(-64);
+  state.emergencyTruncateLatch = bounded.length > 0 ? bounded : void 0;
+}
+function rebuildBodyFromCore(original, coreBody, tag) {
+  const base = original;
+  const trimmed = coreBody.replace(/\s+$/, "");
+  const text = tag ? `${trimmed}
+
+${tag}` : trimmed;
+  if (typeof base.content === "string") {
+    return { ...original, content: text };
+  }
+  if (Array.isArray(base.content)) {
+    const nonText = base.content.filter((b2) => b2.type !== "text");
+    return {
+      ...original,
+      content: [...nonText, { type: "text", text }]
+    };
+  }
+  return { ...original, content: [{ type: "text", text }] };
+}
+function peelRefTagBlocks(blocks) {
+  const out = [];
+  for (const block of blocks) {
+    const b2 = block;
+    if (b2?.type === "text" && typeof b2.text === "string") {
+      const stripped = stripRefTag(b2.text);
+      if (stripped.length > 0 || b2.text.length === 0) out.push({ ...b2, text: stripped });
+    } else {
+      out.push(block);
+    }
+  }
+  return out;
+}
+
+// src/throttle-retry.ts
+var THROTTLE_RETRY_ERROR_MESSAGE = "429 rate limit: Too many tokens, please wait before trying again.";
+var THROTTLE_KICK_SENTINEL = "[ACP:provider-throttle]";
+var THROTTLE_KICK_TEXT = `${THROTTLE_KICK_SENTINEL} The previous assistant response was interrupted by a provider rate limit (transient, not a real failure). Resume the task exactly where it left off \u2014 do not re-run completed steps and do not discuss the interruption unless asked.`;
+var BEDROCK_THROTTLE_PHRASE = /too many tokens, please wait before trying again/i;
+var THROTTLE_NAME = /throttl/i;
+var OVERFLOW_GUARD = /prompt is too long|request_too_large|exceeds the context window|maximum context length|input token count.*exceeds|reduce the length of the messages|exceeded model token limit|context[_ ]length[_ ]exceeded/i;
+var QUOTA_GUARD = /quota exceeded|insufficient_quota|out of budget|available balance|monthly usage limit|free usage limit|billing/i;
+function isThrottleError(msg) {
+  if (msg.role !== "assistant" || msg.stopReason !== "error") return false;
+  const haystack = `${msg.errorMessage ?? ""}
+${extractText(msg.content)}`;
+  if (OVERFLOW_GUARD.test(haystack)) return false;
+  if (QUOTA_GUARD.test(haystack)) return false;
+  if (THROTTLE_NAME.test(msg.errorMessage ?? "")) return true;
+  return BEDROCK_THROTTLE_PHRASE.test(haystack);
+}
+function isKickMessage(msg) {
+  if (msg.role !== "user") return false;
+  return extractText(msg.content).trimStart().startsWith(THROTTLE_KICK_SENTINEL);
+}
+var DEFAULT_THROTTLE_RETRY = {
+  enabled: true,
+  maxRetries: 10,
+  baseDelayMs: 6e4,
+  maxDelayMs: 3e5,
+  backoffMode: "exponential"
+};
+function numericField(value, fallback, field) {
+  if (value === void 0) return fallback;
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) {
+    console.warn(`[bcp] acp.json throttleRetry.${field} must be a finite number, got ${JSON.stringify(value)} \u2014 using ${fallback}`);
+    return fallback;
+  }
+  return n;
+}
+function resolveThrottleRetry(cfg) {
+  if (cfg === false) return { ...DEFAULT_THROTTLE_RETRY, enabled: false };
+  if (cfg === true || cfg === void 0) return { ...DEFAULT_THROTTLE_RETRY };
+  if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
+    console.warn(`[bcp] acp.json throttleRetry must be a boolean or an object, got ${JSON.stringify(cfg)} \u2014 using defaults`);
+    return { ...DEFAULT_THROTTLE_RETRY };
+  }
+  const c = cfg;
+  const { enabled, backoffMode } = c;
+  if (enabled !== void 0 && typeof enabled !== "boolean") {
+    console.warn(`[bcp] acp.json throttleRetry.enabled must be a boolean \u2014 using ${DEFAULT_THROTTLE_RETRY.enabled}`);
+  }
+  if (backoffMode !== void 0 && backoffMode !== "fixed" && backoffMode !== "exponential") {
+    console.warn(`[bcp] acp.json throttleRetry.backoffMode must be fixed or exponential \u2014 using ${DEFAULT_THROTTLE_RETRY.backoffMode}`);
+  }
+  const base = Math.max(1, Math.floor(numericField(c.baseDelayMs, DEFAULT_THROTTLE_RETRY.baseDelayMs, "baseDelayMs")));
+  const explicitMax = c.maxDelayMs === void 0 ? void 0 : Math.floor(numericField(c.maxDelayMs, DEFAULT_THROTTLE_RETRY.maxDelayMs, "maxDelayMs"));
+  const maxDelay = Math.max(base, explicitMax ?? DEFAULT_THROTTLE_RETRY.maxDelayMs);
+  return {
+    enabled: typeof enabled === "boolean" ? enabled : DEFAULT_THROTTLE_RETRY.enabled,
+    maxRetries: Math.max(1, Math.floor(numericField(c.maxRetries, DEFAULT_THROTTLE_RETRY.maxRetries, "maxRetries"))),
+    baseDelayMs: base,
+    maxDelayMs: maxDelay,
+    backoffMode: backoffMode === "fixed" ? backoffMode : DEFAULT_THROTTLE_RETRY.backoffMode
+  };
+}
+function throttleDelayMs(kickNumber, r) {
+  const delay = r.backoffMode === "exponential" ? r.baseDelayMs * 2 ** (Math.max(1, kickNumber) - 1) : r.baseDelayMs;
+  return Math.min(delay, r.maxDelayMs);
+}
+var INITIAL_THROTTLE_STATE = { attempts: 0, kicks: 0, candidate: false };
+var ThrottleEpisode = class {
+  state = { ...INITIAL_THROTTLE_STATE };
+  cancel = null;
+  reset() {
+    this.state = { ...INITIAL_THROTTLE_STATE };
+    if (this.cancel) {
+      this.cancel.abort();
+      this.cancel = null;
+    }
+  }
+  onProgress() {
+    this.reset();
+  }
+  onUserMessage(kick) {
+    if (!kick) this.reset();
+  }
+  onThrottleError(maxRetries) {
+    if (this.state.attempts >= maxRetries) {
+      this.state = { ...this.state, candidate: false };
+      return "exhausted";
+    }
+    this.state = { attempts: this.state.attempts + 1, kicks: this.state.kicks, candidate: true };
+    return "rewrite";
+  }
+  onNonThrottleError() {
+    this.state = { ...this.state, candidate: false };
+  }
+  readyToKick(maxRetries) {
+    return this.state.candidate && this.state.attempts < maxRetries;
+  }
+  onKickStarted() {
+    this.state = { ...this.state, kicks: this.state.kicks + 1 };
+  }
+  onKickCancelled() {
+    this.reset();
+  }
+  sleepController() {
+    if (!this.cancel) this.cancel = new AbortController();
+    return this.cancel;
+  }
+  cancelSleep() {
+    this.cancel?.abort();
+  }
+};
+async function abortableSleep(ms, signal) {
+  const end = Date.now() + ms;
+  for (; ; ) {
+    if (signal.aborted) return "aborted";
+    const remaining = end - Date.now();
+    if (remaining <= 0) return "ok";
+    await new Promise((resolve3) => setTimeout(resolve3, Math.min(250, remaining)));
+  }
+}
+
 // src/log.ts
 import { appendFileSync, mkdirSync, statSync, renameSync, existsSync } from "fs";
 import * as path3 from "path";
@@ -10318,6 +11298,7 @@ function applyUserConfig(adapter, user) {
     coreOverrides: adapter.coreOverrides,
     externalSystemPrompt: adapter.externalSystemPrompt
   };
+  if ("throttleRetry" in user) result.throttleRetry = resolveThrottleRetry(user.throttleRetry);
   if ("windowPreset" in user) {
     if (isWindowPreset(user.windowPreset)) {
       result.windowPreset = user.windowPreset;
@@ -14269,861 +15250,6 @@ function appendReanchor(summary, reanchor) {
 ${reanchor}`;
 }
 
-// src/messages.ts
-import { createHash as createHash2 } from "crypto";
-
-// src/tag-tokens.ts
-function formatTokens3(tokens) {
-  if (tokens < 1e3) return String(tokens);
-  if (tokens < 1e4) return `${(tokens / 1e3).toFixed(1)}K`;
-  return `${Math.round(tokens / 1e3)}K`;
-}
-function stableTagTokens(text) {
-  return formatTokens3(defaultCountTokens(text));
-}
-function rewriteTagTokens(tag, body) {
-  return tag.replace(/tokens="[^"]*"/, `tokens="${stableTagTokens(body)}"`);
-}
-
-// src/messages.ts
-var REF_TAG_SOURCE = "(?:<acp\\s[^>]*>m\\d{5,7}</acp>|\\[m\\d{1,7}\\])";
-var REF_TAG = new RegExp(`^${REF_TAG_SOURCE}\\s?\\n?`);
-var TRAILING_REF_TAG = new RegExp(`\\n*${REF_TAG_SOURCE}\\s*$`);
-var ACP_STATUS_CUSTOM_TYPE = "acp-status";
-var ACP_EXPORT_CUSTOM_TYPE = "acp-export";
-var ACP_RULE_CUSTOM_TYPE = "acp-rule";
-var ACP_NUDGE_CUSTOM_TYPE = "acp-nudge";
-var AFFIX_PROVENANCE_CUSTOM_TYPE = "pi-affix-provenance";
-var AFFIX_PROVENANCE_VERSION = 1;
-var AFFIX_FRAGMENT_PRE_SUFFIX = ":affix-pre";
-var AFFIX_FRAGMENT_SUF_SUFFIX = ":affix-suf";
-var REFERENCE_FRAGMENT_SUFFIX = ":tc-ref-";
-function referenceFragmentIndex(id) {
-  const at = id.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX);
-  if (at <= 0) return null;
-  const tail = id.slice(at + REFERENCE_FRAGMENT_SUFFIX.length);
-  if (!/^\d+$/.test(tail)) return null;
-  return Number(tail);
-}
-function baseSessionEntryId(id) {
-  let base = id;
-  if (referenceFragmentIndex(base) !== null) {
-    base = base.slice(0, base.lastIndexOf(REFERENCE_FRAGMENT_SUFFIX));
-  }
-  const hash = base.indexOf("#");
-  return hash > 0 ? base.slice(0, hash) : base;
-}
-function parseAffixProvenanceEntry(entry) {
-  const raw = entry;
-  if (raw.type !== "custom" || raw.customType !== AFFIX_PROVENANCE_CUSTOM_TYPE) return void 0;
-  const data = raw.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) return void 0;
-  const rec = data;
-  if (rec.version !== AFFIX_PROVENANCE_VERSION) return void 0;
-  const prepend = rec.prepend;
-  const append = rec.append;
-  if (prepend !== void 0 && (typeof prepend !== "string" || prepend.length === 0)) return void 0;
-  if (append !== void 0 && (typeof append !== "string" || append.length === 0)) return void 0;
-  if (prepend === void 0 && append === void 0) return void 0;
-  return {
-    ...prepend !== void 0 ? { prepend } : {},
-    ...append !== void 0 ? { append } : {}
-  };
-}
-function affixEvidenceForEntry(entry, byId) {
-  let cursor = entry.parentId ?? null;
-  let steps = 0;
-  while (cursor && steps++ < 64) {
-    const parent = byId.get(cursor);
-    if (!parent) return void 0;
-    const raw = parent;
-    if (raw.type !== "custom") return void 0;
-    const evidence = parseAffixProvenanceEntry(parent);
-    if (evidence) return evidence;
-    cursor = raw.parentId ?? null;
-  }
-  return void 0;
-}
-function splitAffixMessage(text, evidence) {
-  const { prepend, append } = evidence;
-  if (!prepend && !append) return void 0;
-  if (prepend !== void 0 && !text.startsWith(prepend)) return void 0;
-  if (append !== void 0 && !text.endsWith(append)) return void 0;
-  const preLen = prepend?.length ?? 0;
-  const sufLen = append?.length ?? 0;
-  if (text.length <= preLen + sufLen) return void 0;
-  const body = text.slice(preLen, text.length - sufLen);
-  if (body.length === 0) return void 0;
-  return {
-    ...prepend !== void 0 ? { prepend } : {},
-    body,
-    ...append !== void 0 ? { append } : {}
-  };
-}
-var CONTEXT_EXCLUDED_CUSTOM_TYPES = /* @__PURE__ */ new Set([ACP_STATUS_CUSTOM_TYPE, ACP_EXPORT_CUSTOM_TYPE, ACP_RULE_CUSTOM_TYPE]);
-function isCustomMessageEntry(entry) {
-  if (entry.type !== "custom_message") return false;
-  if (entry.customType !== void 0 && CONTEXT_EXCLUDED_CUSTOM_TYPES.has(entry.customType)) return false;
-  return extractText(entry.content).length > 0;
-}
-function entriesToCoreMessages(entries) {
-  const out = [];
-  const byId = /* @__PURE__ */ new Map();
-  for (const entry of entries) byId.set(entry.id, entry);
-  for (const entry of entries) {
-    if (entry.type !== "message") {
-      if (isCustomMessageEntry(entry)) {
-        const text = extractText(entry.content);
-        if (text.length > 0) {
-          out.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
-        }
-      }
-      continue;
-    }
-    const cores = projectEntry(entry, byId);
-    out.push(...cores);
-  }
-  return withFacadeResultNames(out);
-}
-function projectEntry(entry, byId) {
-  const message = entry.message;
-  const evidence = message.role === "user" ? affixEvidenceForEntry(entry, byId) : void 0;
-  return projectMessage(entry.message, entry.id, evidence);
-}
-var FACADE_TOOL = "acp_context";
-function policyToolName(name, args) {
-  if (name !== FACADE_TOOL) return name;
-  const op = args?.op;
-  return typeof op === "string" && op.length > 0 && op !== "help" ? op : name;
-}
-function withFacadeResultNames(cores) {
-  let callNames;
-  let out = cores;
-  for (let i = 0; i < cores.length; i++) {
-    const c = cores[i];
-    if (c.contentType !== "tool-result" || c.toolName !== FACADE_TOOL || !c.toolCallId) continue;
-    callNames ??= new Map(
-      cores.flatMap((m2) => m2.contentType === "tool-call" && m2.toolCallId && m2.toolName ? [[m2.toolCallId, m2.toolName]] : [])
-    );
-    const name = callNames.get(c.toolCallId);
-    if (!name || name === FACADE_TOOL) continue;
-    if (out === cores) out = cores.slice();
-    out[i] = { ...c, toolName: name };
-  }
-  return out;
-}
-function isContextEdit(entry) {
-  return entry.type === "context_edit";
-}
-function applyContextEdits(entries) {
-  let edits;
-  for (const entry of entries) {
-    if (isContextEdit(entry)) {
-      const edit = entry;
-      (edits ??= /* @__PURE__ */ new Map()).set(edit.targetId, edit);
-    }
-  }
-  if (!edits) return entries;
-  const out = [];
-  for (const entry of entries) {
-    const edit = edits.get(entry.id);
-    if (!edit) out.push(entry);
-    else if (edit.replacement !== null) out.push(replaceEntryContent(entry, edit.replacement.content));
-  }
-  return out;
-}
-function replaceEntryContent(entry, content) {
-  if (entry.type === "message") {
-    const role = entry.message.role;
-    if (role !== "user" && role !== "assistant" && role !== "toolResult" && role !== "custom") return entry;
-    const next = (role === "assistant" || role === "toolResult") && typeof content === "string" ? [{ type: "text", text: content }] : content;
-    return { ...entry, message: { ...entry.message, content: next } };
-  }
-  if (entry.type === "custom_message") return { ...entry, content };
-  return entry;
-}
-var MAX_INCREMENTAL_ENTRIES = 64;
-var EntryProjectionCache = class {
-  count = 0;
-  firstId = null;
-  lastId = null;
-  cores = [];
-  byId = /* @__PURE__ */ new Map();
-  /** Project `entries`, reusing the previous turn's work when the array is a
-   *  structural extension of the last one seen. Returns a defensive copy: the
-   *  internal array is shared across turns, and callers hand it to kernel code
-   * that must never observe (or mutate) cross-turn state. */
-  project(entries) {
-    if (this.count > 0 && entries.length >= this.count && entries.length - this.count <= MAX_INCREMENTAL_ENTRIES && this.firstId !== null && this.lastId !== null && entries[0]?.id === this.firstId && entries[this.count - 1]?.id === this.lastId && !entries.slice(this.count).some(isContextEdit)) {
-      for (let i = this.count; i < entries.length; i++) {
-        const entry = entries[i];
-        this.byId.set(entry.id, entry);
-        if (entry.type === "message") {
-          this.cores.push(...projectEntry(entry, this.byId));
-        } else if (isCustomMessageEntry(entry)) {
-          const text = extractText(entry.content);
-          if (text.length > 0) this.cores.push({ id: entry.id, role: "user", contentType: "text", text, provenance: "host" });
-        }
-      }
-      this.count = entries.length;
-      this.lastId = entries[entries.length - 1].id;
-      return withFacadeResultNames(this.cores.slice());
-    }
-    this.cores = entriesToCoreMessages(entries);
-    this.count = entries.length;
-    this.firstId = entries[0]?.id ?? null;
-    this.lastId = entries[entries.length - 1]?.id ?? null;
-    this.byId = new Map(entries.map((entry) => [entry.id, entry]));
-    return this.cores.slice();
-  }
-  /** Drop the cache (state rebuilt, session switched). */
-  reset() {
-    this.count = 0;
-    this.firstId = null;
-    this.lastId = null;
-    this.cores = [];
-    this.byId = /* @__PURE__ */ new Map();
-  }
-};
-var ORCA_RECEIPT_NOTICE = /^You have ([1-9]\d*) orchestration (message|messages)\. Run `orca orchestration check --run [^\s`]+ --terminal [^\s`]+`\.$/;
-function isOrcaReceiptNotice(text) {
-  const match = ORCA_RECEIPT_NOTICE.exec(text);
-  return match !== null && match[0] === text && match[1] === "1" === (match[2] === "message");
-}
-function splitReferenceMessage(text) {
-  const lines = [];
-  let start = 0;
-  while (start < text.length) {
-    const nl = text.indexOf("\n", start);
-    const end = nl < 0 ? text.length : nl + 1;
-    const raw = text.slice(start, end);
-    const content = raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.endsWith("\n") ? raw.slice(0, -1) : raw;
-    lines.push({ start, end, content });
-    start = end;
-  }
-  const pairs = [];
-  let open = null;
-  let fenceChar = null;
-  let fenceLen = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const content = lines[i].content;
-    const fence = /^\s*(`{3,}|~{3,})/.exec(content);
-    if (fence) {
-      const marker = fence[1];
-      if (fenceChar === null) {
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
-        fenceChar = null;
-        fenceLen = 0;
-      }
-      continue;
-    }
-    if (fenceChar !== null) continue;
-    if (content === "[tc-reference]") {
-      if (open !== null) return null;
-      open = i;
-    } else if (content === "[/tc-reference]") {
-      if (open === null) return null;
-      pairs.push({ open, close: i });
-      open = null;
-    }
-  }
-  if (open !== null || pairs.length === 0) return null;
-  const pieces = [];
-  let cursor = 0;
-  for (const pair of pairs) {
-    const openLine = lines[pair.open];
-    const closeLine = lines[pair.close];
-    const openEnd = openLine.end;
-    const closeStart = closeLine.start;
-    const body = text.slice(openEnd, closeStart);
-    const sepLen = body.endsWith("\r\n") ? 2 : body.endsWith("\n") ? 1 : 0;
-    const refEnd = closeStart - sepLen;
-    const refText = text.slice(openEnd, refEnd);
-    if (refText.length === 0) return null;
-    if (openEnd > cursor) pieces.push({ text: text.slice(cursor, openEnd), reference: false });
-    pieces.push({ text: refText, reference: true });
-    cursor = refEnd;
-  }
-  if (cursor < text.length) pieces.push({ text: text.slice(cursor), reference: false });
-  return pieces;
-}
-function projectReferenceFragments(text, id) {
-  const pieces = splitReferenceMessage(text);
-  if (!pieces) return null;
-  return pieces.map((piece, index) => ({
-    id: index === 0 ? id : `${id}${REFERENCE_FRAGMENT_SUFFIX}${index}`,
-    role: "user",
-    contentType: "text",
-    text: piece.text,
-    provenance: "user",
-    originMessageId: id,
-    ...piece.reference ? { referenceSegment: true } : {}
-  }));
-}
-function projectMessage(message, id, affix) {
-  const msg = message;
-  const role = msg.role;
-  if (role === "user") {
-    const text = extractText(msg.content);
-    if (isOrcaReceiptNotice(text)) return [{ id, role: "user", contentType: "text", text, provenance: "host" }];
-    if (affix) {
-      const split = splitAffixMessage(text, affix);
-      if (split) {
-        const out = [];
-        if (split.prepend) {
-          out.push({ id: `${id}${AFFIX_FRAGMENT_PRE_SUFFIX}`, role: "user", contentType: "text", text: split.prepend, provenance: "host" });
-        }
-        out.push({ id, role: "user", contentType: "text", text: split.body, provenance: isOrcaReceiptNotice(split.body) ? "host" : "user" });
-        if (split.append) {
-          out.push({ id: `${id}${AFFIX_FRAGMENT_SUF_SUFFIX}`, role: "user", contentType: "text", text: split.append, provenance: "host" });
-        }
-        return out;
-      }
-      return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
-    }
-    const plain = typeof msg.content === "string" ? text : Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string" ? msg.content[0].text : null;
-    if (plain !== null) {
-      const fragments = projectReferenceFragments(plain, id);
-      if (fragments) return fragments;
-    }
-    return [{ id, role: "user", contentType: "text", text, provenance: "user" }];
-  }
-  if (role === "toolResult") {
-    return [{
-      id,
-      role: "tool",
-      contentType: "tool-result",
-      toolName: msg.toolName,
-      toolCallId: msg.toolCallId,
-      text: extractText(msg.content)
-    }];
-  }
-  if (role === "assistant") {
-    const thinking = thinkingTokenCount(msg.content);
-    const thinkingField = thinking > 0 ? { thinkingTokens: thinking } : {};
-    const calls = allToolCalls(msg.content);
-    if (calls.length > 0) {
-      const textParts = extractText(msg.content);
-      if (calls.length === 1) {
-        const call = calls[0];
-        const argStr = stringifyArgs(call.arguments);
-        const text2 = argStr && textParts ? `${textParts}
-${argStr}` : argStr || textParts;
-        return [{ id, role: "assistant", contentType: "tool-call", toolName: policyToolName(call.name, call.arguments), toolCallId: call.id, text: text2, ...thinkingField }];
-      }
-      return calls.map((call, i) => {
-        const argStr = stringifyArgs(call.arguments);
-        return {
-          id: `${id}#${call.id}`,
-          role: "assistant",
-          contentType: "tool-call",
-          toolName: policyToolName(call.name, call.arguments),
-          toolCallId: call.id,
-          text: argStr || textParts,
-          ...i === 0 ? thinkingField : {}
-        };
-      });
-    }
-    const text = extractText(msg.content);
-    if (!text.trim()) return [];
-    return [{ id, role: "assistant", contentType: "text", text, ...thinkingField }];
-  }
-  const customText = extractText(msg.content) || fallbackText(msg);
-  return customText.length > 0 ? [{ id, role: "user", contentType: "text", text: customText, provenance: "host" }] : [];
-}
-function fallbackText(msg) {
-  const parts = [];
-  if (msg.command) parts.push(`$ ${msg.command}`);
-  const out = extractText(msg.output);
-  if (out) parts.push(out);
-  if (msg.summary) parts.push(msg.summary);
-  return parts.join("\n").trim();
-}
-function stringifyArgs(args) {
-  if (!args) return "";
-  if (typeof args === "string") return args;
-  return safeStringify(args);
-}
-function extractText(content) {
-  if (typeof content === "string") return stripRefTag(content);
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    const b2 = block;
-    if (b2.type === "text" && typeof b2.text === "string") parts.push(stripRefTag(b2.text));
-  }
-  return parts.join("\n");
-}
-function thinkingTokenCount(content) {
-  if (!Array.isArray(content)) return 0;
-  const parts = [];
-  for (const block of content) {
-    const b2 = block;
-    if (b2.type === "thinking" && typeof b2.thinking === "string") parts.push(b2.thinking);
-  }
-  return parts.length > 0 ? defaultCountTokens(parts.join("\n")) : 0;
-}
-function stripRefTag(text) {
-  return text.replace(REF_TAG, "").replace(TRAILING_REF_TAG, "");
-}
-function countImageBlocks(content) {
-  if (!Array.isArray(content)) return 0;
-  let n = 0;
-  for (const block of content) {
-    const b2 = block;
-    if (b2?.type === "image") n++;
-  }
-  return n;
-}
-var TRUNCATION_MARKER2 = "[truncated for context space]";
-function allToolCalls(content) {
-  if (!Array.isArray(content)) return [];
-  const calls = [];
-  for (const block of content) {
-    const b2 = block;
-    if (b2.type === "toolCall" && b2.name) calls.push({ name: b2.name, id: b2.id ?? "", arguments: b2.arguments });
-  }
-  return calls;
-}
-function safeStringify(value) {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
-function affixFragmentOf(coreId) {
-  if (coreId.endsWith(AFFIX_FRAGMENT_PRE_SUFFIX)) {
-    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_PRE_SUFFIX.length), kind: "pre" };
-  }
-  if (coreId.endsWith(AFFIX_FRAGMENT_SUF_SUFFIX)) {
-    return { baseId: coreId.slice(0, -AFFIX_FRAGMENT_SUF_SUFFIX.length), kind: "suf" };
-  }
-  return null;
-}
-function coreBodyAndTag(coreText) {
-  const match = coreText.match(REF_TAG);
-  if (!match) return { tag: null, body: coreText };
-  return { tag: match[0], body: coreBodyOf(coreText, match[0]) };
-}
-function reconstructAffixMessage(original, group) {
-  const order = ["pre", "body", "suf"];
-  let text = "";
-  let bodyTag = null;
-  let firstTag = null;
-  for (const kind of order) {
-    const core = group.get(kind);
-    if (!core) continue;
-    const parsed = coreBodyAndTag(core.text ?? "");
-    text += parsed.body;
-    if (kind === "body" && parsed.tag) bodyTag = parsed.tag;
-    if (!firstTag && parsed.tag) firstTag = parsed.tag;
-  }
-  const tag = bodyTag ?? firstTag;
-  const stableTag = tag ? rewriteTagTokens(tag, text) : null;
-  const finalText = stableTag ? text.length > 0 ? `${text}
-
-${stableTag}` : stableTag : text;
-  const base = original;
-  if (typeof base.content === "string") {
-    return { ...original, content: finalText };
-  }
-  if (Array.isArray(base.content)) {
-    let replaced = false;
-    const blocks = [];
-    for (const block of base.content) {
-      const b2 = block;
-      if (b2?.type === "text") {
-        if (!replaced) {
-          blocks.push({ ...block, text: finalText });
-          replaced = true;
-        }
-      } else {
-        blocks.push(block);
-      }
-    }
-    if (!replaced) blocks.unshift({ type: "text", text: finalText });
-    return { ...original, content: blocks };
-  }
-  return { ...original, content: finalText };
-}
-function reconstructReferenceMessage(original, fragments) {
-  let text = "";
-  let firstTag = null;
-  for (const core of fragments) {
-    const parsed = coreBodyAndTag(core.text ?? "");
-    text += parsed.body;
-    if (!firstTag && parsed.tag) firstTag = parsed.tag;
-  }
-  const stableTag = firstTag ? rewriteTagTokens(firstTag, text) : null;
-  const finalText = stableTag ? text.length > 0 ? `${text}
-
-${stableTag}` : stableTag : text;
-  const base = original;
-  if (typeof base.content === "string") {
-    return { ...original, content: finalText };
-  }
-  if (Array.isArray(base.content)) {
-    let replaced = false;
-    const blocks = [];
-    for (const block of base.content) {
-      const b2 = block;
-      if (b2?.type === "text") {
-        if (!replaced) {
-          blocks.push({ ...block, text: finalText });
-          replaced = true;
-        }
-      } else {
-        blocks.push(block);
-      }
-    }
-    if (!replaced) blocks.unshift({ type: "text", text: finalText });
-    return { ...original, content: blocks };
-  }
-  return { ...original, content: finalText };
-}
-function coreOutToAgentMessages(coreOut, originalById) {
-  const out = [];
-  const emittedSplit = /* @__PURE__ */ new Set();
-  const kernelTextByCallId = /* @__PURE__ */ new Map();
-  for (const core of coreOut) {
-    if (core.contentType === "tool-call" && core.toolCallId && core.text) {
-      kernelTextByCallId.set(core.toolCallId, core.text);
-    }
-  }
-  const referenceGroups = /* @__PURE__ */ new Map();
-  for (const core of coreOut) {
-    if (core.id.startsWith("acp_summary_")) continue;
-    const origin = core.originMessageId;
-    if (!origin) continue;
-    const original = originalById.get(origin);
-    if (!original || original.role !== "user") continue;
-    const group = referenceGroups.get(origin) ?? [];
-    group.push(core);
-    referenceGroups.set(origin, group);
-  }
-  for (const group of referenceGroups.values()) {
-    group.sort(
-      (a, b2) => (referenceFragmentIndex(a.id) ?? 0) - (referenceFragmentIndex(b2.id) ?? 0)
-    );
-  }
-  const affixGroups = /* @__PURE__ */ new Map();
-  for (const core of coreOut) {
-    if (core.id.startsWith("acp_summary_")) continue;
-    const frag = affixFragmentOf(core.id);
-    if (!frag) continue;
-    const original = originalById.get(frag.baseId);
-    if (!original || original.role !== "user") continue;
-    const group = affixGroups.get(frag.baseId) ?? /* @__PURE__ */ new Map();
-    group.set(frag.kind, core);
-    affixGroups.set(frag.baseId, group);
-  }
-  if (affixGroups.size > 0) {
-    for (const core of coreOut) {
-      if (core.id.startsWith("acp_summary_")) continue;
-      const group = affixGroups.get(core.id);
-      if (group) group.set("body", core);
-    }
-  }
-  for (const core of coreOut) {
-    if (core.id.startsWith("acp_summary_")) continue;
-    if (core.originMessageId && referenceGroups.has(core.originMessageId)) {
-      const origin = core.originMessageId;
-      if (emittedSplit.has(origin)) continue;
-      emittedSplit.add(origin);
-      const original2 = originalById.get(origin);
-      const group = referenceGroups.get(origin);
-      if (original2 && group) out.push(reconstructReferenceMessage(original2, group));
-      continue;
-    }
-    const frag = affixFragmentOf(core.id);
-    if (frag) {
-      if (emittedSplit.has(frag.baseId)) continue;
-      emittedSplit.add(frag.baseId);
-      const original2 = originalById.get(frag.baseId);
-      const group = affixGroups.get(frag.baseId);
-      if (original2 && group) out.push(reconstructAffixMessage(original2, group));
-      continue;
-    }
-    if (affixGroups.has(core.id)) {
-      if (emittedSplit.has(core.id)) continue;
-      emittedSplit.add(core.id);
-      const original2 = originalById.get(core.id);
-      const group = affixGroups.get(core.id);
-      if (original2) out.push(reconstructAffixMessage(original2, group));
-      continue;
-    }
-    const hashIdx = core.id.indexOf("#");
-    if (hashIdx < 0) {
-      const original2 = originalById.get(core.id);
-      if (original2) out.push(patchRefTag(original2, core));
-      continue;
-    }
-    const baseId = core.id.substring(0, hashIdx);
-    if (emittedSplit.has(baseId)) continue;
-    emittedSplit.add(baseId);
-    const original = originalById.get(baseId);
-    if (!original) continue;
-    const survivingCallIds = new Set(
-      coreOut.filter((c) => c.id.startsWith(`${baseId}#`) && !c.id.startsWith("acp_summary_")).map((c) => c.toolCallId).filter((id) => !!id)
-    );
-    out.push(reconstructToolCallMessage(original, core, survivingCallIds, kernelTextByCallId));
-  }
-  return out;
-}
-function compactedArgsFrom(kernelText, originalArgs) {
-  if (!kernelText) return null;
-  const start = kernelText.indexOf("{");
-  if (start < 0) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(kernelText.slice(start));
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (safeStringify(parsed) === safeStringify(originalArgs)) return null;
-  return parsed;
-}
-function syncToolCallArgs(blocks, kernelTextFor) {
-  let changed = false;
-  const out = blocks.map((block) => {
-    const b2 = block;
-    if (b2.type !== "toolCall" || !b2.id) return block;
-    const compacted = compactedArgsFrom(kernelTextFor(b2.id), b2.arguments);
-    if (compacted === null) return block;
-    changed = true;
-    return { ...b2, arguments: compacted };
-  });
-  return changed ? out : blocks;
-}
-function reconstructToolCallMessage(original, firstCore, survivingCallIds, kernelTextByCallId) {
-  const base = original;
-  const match = firstCore.text ? firstCore.text.match(REF_TAG) : null;
-  const tag = match ? match[0] : null;
-  if (base.role === "assistant" || !tag) {
-    const rawBlocks2 = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
-    const filtered2 = rawBlocks2.filter((block) => {
-      const b2 = block;
-      if (b2.type === "toolCall") return survivingCallIds.has(b2.id ?? "");
-      return true;
-    });
-    const peeled2 = syncToolCallArgs(
-      peelRefTagBlocks(filtered2),
-      (callId) => kernelTextByCallId.get(callId)
-    );
-    return { ...original, content: peeled2 };
-  }
-  const rawBlocks = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
-  const filtered = rawBlocks.filter((block) => {
-    const b2 = block;
-    if (b2.type === "toolCall") return survivingCallIds.has(b2.id ?? "");
-    return true;
-  });
-  const peeled = syncToolCallArgs(
-    peelRefTagBlocks(filtered),
-    (callId) => kernelTextByCallId.get(callId)
-  );
-  const stableTag = rewriteTagTokens(tag, coreBodyOf(firstCore.text ?? "", tag));
-  const lastTextIdx = [...peeled].reverse().findIndex((b2) => b2.type === "text");
-  if (lastTextIdx >= 0) {
-    const idx = peeled.length - 1 - lastTextIdx;
-    const lastBlock = peeled[idx];
-    const baseText = lastBlock.text ?? "";
-    peeled[idx] = { ...lastBlock, text: baseText.length > 0 ? `${baseText}
-
-${stableTag}` : stableTag };
-    return { ...original, content: peeled };
-  }
-  return { ...original, content: [{ type: "text", text: stableTag }, ...peeled] };
-}
-function coreBodyOf(coreText, tag) {
-  const tagCore = tag.replace(/\s+$/, "");
-  let bodyStart = tagCore.length;
-  if (coreText.charAt(bodyStart) === "\n") bodyStart += 1;
-  return coreText.slice(bodyStart);
-}
-function patchRefTag(original, core) {
-  const base = original;
-  if (base.role === "assistant") {
-    if (core.contentType === "tool-call" && core.toolCallId) {
-      const rawBlocks2 = Array.isArray(base.content) ? base.content : [];
-      const synced = syncToolCallArgs(
-        rawBlocks2,
-        (callId) => callId === core.toolCallId ? core.text : void 0
-      );
-      if (synced !== rawBlocks2) {
-        return { ...original, content: synced };
-      }
-    }
-    const truncatedBody = truncatedCoreBody(core, extractText(base.content));
-    return truncatedBody === null ? original : rebuildBodyFromCore(original, truncatedBody);
-  }
-  const match = core.text ? core.text.match(REF_TAG) : null;
-  const tag = match ? match[0] : null;
-  if (!tag) {
-    const coreBody2 = stripRefTag(core.text ?? "");
-    const originalBody2 = extractText(base.content);
-    if (coreBody2 === originalBody2) return original;
-    return rebuildBodyFromCore(original, coreBody2);
-  }
-  const coreBody = coreBodyOf(core.text ?? "", tag);
-  const originalBody = extractText(base.content);
-  const trimEnd = (s) => s.replace(/\s+$/, "");
-  if (coreBody && trimEnd(coreBody) !== trimEnd(originalBody)) {
-    return rebuildBodyFromCore(original, coreBody, rewriteTagTokens(tag, coreBody));
-  }
-  const stableTag = rewriteTagTokens(tag, originalBody);
-  const rawBlocks = Array.isArray(base.content) ? base.content : typeof base.content === "string" ? [{ type: "text", text: base.content }] : [];
-  const peeled = peelRefTagBlocks(rawBlocks);
-  const newBlocks = [...peeled];
-  let injected = false;
-  for (let i = newBlocks.length - 1; i >= 0; i--) {
-    const b2 = newBlocks[i];
-    if (b2?.type === "text" && typeof b2.text === "string" && b2.text.length > 0) {
-      const baseText = b2.text.replace(/\n*$/, "");
-      newBlocks[i] = { ...b2, text: `${baseText}
-
-${stableTag}` };
-      injected = true;
-      break;
-    }
-  }
-  if (injected) {
-    return { ...original, content: newBlocks };
-  }
-  return {
-    ...original,
-    content: [...peeled, { type: "text", text: stableTag }]
-  };
-}
-function truncatedCoreBody(core, originalBody) {
-  const body = stripRefTag(core.text ?? "");
-  if (!body.includes(TRUNCATION_MARKER2) || originalBody.includes(TRUNCATION_MARKER2)) return null;
-  return body;
-}
-function protectLatestUserMessage(inMessages, outMessages, config, tokenCount) {
-  let latest;
-  for (let i = inMessages.length - 1; i >= 0; i--) {
-    const msg = inMessages[i];
-    if (msg.role === "user" && msg.provenance !== "host") {
-      latest = msg;
-      break;
-    }
-  }
-  if (!latest) {
-    for (let i = inMessages.length - 1; i >= 0; i--) {
-      if (inMessages[i].role === "user") {
-        latest = inMessages[i];
-        break;
-      }
-    }
-  }
-  if (!latest) return { messages: outMessages, remainingTokens: tokenCount };
-  const latestOrigin = latest.originMessageId ?? latest.id;
-  const latestFragments = inMessages.filter(
-    (m2) => m2.role === "user" && (latest.provenance === "host" || m2.provenance !== "host") && (m2.originMessageId ?? m2.id) === latestOrigin
-  );
-  const truncated = [];
-  for (const original of latestFragments) {
-    const at = outMessages.findIndex((m2) => m2.id === original.id);
-    if (at < 0) continue;
-    const out = outMessages[at];
-    if (truncatedCoreBody(out, original.text ?? "") !== null) {
-      truncated.push({ at, out, original });
-    }
-  }
-  if (truncated.length === 0) {
-    return { messages: outMessages, remainingTokens: tokenCount };
-  }
-  const truncatedIds = new Set(truncated.map((t) => t.out.id));
-  const originalById = new Map(inMessages.map((m2) => [m2.id, m2.text ?? ""]));
-  let savedByOthers = 0;
-  for (const m2 of outMessages) {
-    if (truncatedIds.has(m2.id)) continue;
-    const before = originalById.get(m2.id);
-    if (before === void 0 || truncatedCoreBody(m2, before) === null) continue;
-    savedByOthers += defaultCountTokens(before) - defaultCountTokens(stripRefTag(m2.text ?? ""));
-  }
-  const hidden = outMessages.slice();
-  const restored = truncated.map(({ at, out, original }) => {
-    const tag = (out.text ?? "").match(REF_TAG)?.[0] ?? "";
-    hidden[at] = { ...out, text: "" };
-    return { at, core: { ...out, text: `${tag}${original.text ?? ""}` } };
-  });
-  const pending = tokenCount - savedByOthers;
-  const trunc = truncateLargeToolOutputs(hidden, pending, config, defaultCountTokens, {
-    protectRecentMessages: config.preserveRecentMessages,
-    includeTextMessages: true
-  });
-  const messages = trunc.messages.slice();
-  for (const r of restored) messages[r.at] = r.core;
-  return { messages, restoredId: latest.id, remainingTokens: pending - trunc.savedTokens };
-}
-function rememberEmergencyTruncation(inMessages, outMessages, state) {
-  const outById = new Map(outMessages.map((m2) => [m2.id, m2]));
-  const restoredRefs = /* @__PURE__ */ new Set();
-  const restoredFingerprints = /* @__PURE__ */ new Set();
-  const additions = [];
-  for (const m2 of inMessages) {
-    const out = outById.get(m2.id);
-    if (!out) continue;
-    const ref = state.messageRefs.byRaw[m2.id];
-    if (ref === void 0) continue;
-    const fingerprint = createHash2("sha256").update(m2.text ?? "").digest("hex");
-    const clipped = truncatedCoreBody(out, m2.text ?? "");
-    if (clipped !== null) {
-      additions.push({ ref, text: clipped, fingerprint });
-    } else if (stripRefTag(out.text ?? "") === (m2.text ?? "")) {
-      if (ref !== "BLOCKED") restoredRefs.add(ref);
-      restoredFingerprints.add(fingerprint);
-    }
-  }
-  const keyOf = (e) => e.ref === "BLOCKED" ? `fp:${e.fingerprint}` : e.ref;
-  const kept = (state.emergencyTruncateLatch ?? []).filter(
-    (e) => e.ref === "BLOCKED" ? e.fingerprint === void 0 || !restoredFingerprints.has(e.fingerprint) : !restoredRefs.has(e.ref)
-  );
-  const keptKeys = new Set(kept.map(keyOf));
-  for (const add of additions) {
-    if (!keptKeys.has(keyOf(add))) kept.push(add);
-  }
-  const bounded = kept.slice(-64);
-  state.emergencyTruncateLatch = bounded.length > 0 ? bounded : void 0;
-}
-function rebuildBodyFromCore(original, coreBody, tag) {
-  const base = original;
-  const trimmed = coreBody.replace(/\s+$/, "");
-  const text = tag ? `${trimmed}
-
-${tag}` : trimmed;
-  if (typeof base.content === "string") {
-    return { ...original, content: text };
-  }
-  if (Array.isArray(base.content)) {
-    const nonText = base.content.filter((b2) => b2.type !== "text");
-    return {
-      ...original,
-      content: [...nonText, { type: "text", text }]
-    };
-  }
-  return { ...original, content: [{ type: "text", text }] };
-}
-function peelRefTagBlocks(blocks) {
-  const out = [];
-  for (const block of blocks) {
-    const b2 = block;
-    if (b2?.type === "text" && typeof b2.text === "string") {
-      const stripped = stripRefTag(b2.text);
-      if (stripped.length > 0 || b2.text.length === 0) out.push({ ...b2, text: stripped });
-    } else {
-      out.push(block);
-    }
-  }
-  return out;
-}
-
 // src/reasoning-drop.ts
 var DEFAULT_COMPRESS_REASONING = { drop: true, threshold: 2048 };
 function resolveReasoningDrop(cfg) {
@@ -15500,6 +15626,12 @@ function isValidBlock(value) {
   if (value.endRef !== void 0 && typeof value.endRef !== "string") return false;
   return true;
 }
+function isValidAbsorbRecord(value) {
+  return isRecord(value) && typeof value.toolCallId === "string" && typeof value.callMessageId === "string" && typeof value.resultMessageId === "string" && (value.absorbCallId === void 0 || typeof value.absorbCallId === "string") && typeof value.summary === "string" && Number.isFinite(value.tokensReclaimed) && (value.createdAt === void 0 || Number.isFinite(value.createdAt));
+}
+function isValidRuleRecord(value) {
+  return isRecord(value) && typeof value.id === "string" && typeof value.text === "string";
+}
 function validateSidecar(value) {
   if (!isRecord(value)) return { kind: "invalid", reason: "root-not-object" };
   if (value.schemaVersion !== void 0) {
@@ -15523,8 +15655,12 @@ function validateSidecar(value) {
   }
   if (value.nudge !== void 0 && !isRecord(value.nudge)) return { kind: "invalid", reason: "nudge-invalid" };
   if (value.stats !== void 0 && !isRecord(value.stats)) return { kind: "invalid", reason: "stats-invalid" };
-  if (value.absorbed !== void 0 && !Array.isArray(value.absorbed)) return { kind: "invalid", reason: "absorbed-invalid" };
-  if (value.rules !== void 0 && !Array.isArray(value.rules)) return { kind: "invalid", reason: "rules-invalid" };
+  if (value.absorbed !== void 0 && (!Array.isArray(value.absorbed) || !value.absorbed.every(isValidAbsorbRecord))) {
+    return { kind: "invalid", reason: "absorbed-invalid" };
+  }
+  if (value.rules !== void 0 && (!Array.isArray(value.rules) || !value.rules.every(isValidRuleRecord))) {
+    return { kind: "invalid", reason: "rules-invalid" };
+  }
   if (value.terminalStreak !== void 0 && !isNonNegativeInteger(value.terminalStreak)) {
     return { kind: "invalid", reason: "terminalStreak-invalid" };
   }
@@ -21494,116 +21630,6 @@ function rebuildStateFromLog(input) {
   return { state, report };
 }
 
-// src/throttle-retry.ts
-var THROTTLE_RETRY_ERROR_MESSAGE = "429 rate limit: Too many tokens, please wait before trying again.";
-var THROTTLE_KICK_SENTINEL = "[ACP:provider-throttle]";
-var THROTTLE_KICK_TEXT = `${THROTTLE_KICK_SENTINEL} The previous assistant response was interrupted by a provider rate limit (transient, not a real failure). Resume the task exactly where it left off \u2014 do not re-run completed steps and do not discuss the interruption unless asked.`;
-var BEDROCK_THROTTLE_PHRASE = /too many tokens, please wait before trying again/i;
-var THROTTLE_NAME = /throttl/i;
-var OVERFLOW_GUARD = /prompt is too long|request_too_large|exceeds the context window|maximum context length|input token count.*exceeds|reduce the length of the messages|exceeded model token limit|context[_ ]length[_ ]exceeded/i;
-var QUOTA_GUARD = /quota exceeded|insufficient_quota|out of budget|available balance|monthly usage limit|free usage limit|billing/i;
-function isThrottleError(msg) {
-  if (msg.role !== "assistant" || msg.stopReason !== "error") return false;
-  const haystack = `${msg.errorMessage ?? ""}
-${extractText(msg.content)}`;
-  if (OVERFLOW_GUARD.test(haystack)) return false;
-  if (QUOTA_GUARD.test(haystack)) return false;
-  if (THROTTLE_NAME.test(msg.errorMessage ?? "")) return true;
-  return BEDROCK_THROTTLE_PHRASE.test(haystack);
-}
-function isKickMessage(msg) {
-  if (msg.role !== "user") return false;
-  return extractText(msg.content).trimStart().startsWith(THROTTLE_KICK_SENTINEL);
-}
-var DEFAULT_THROTTLE_RETRY = {
-  enabled: true,
-  maxRetries: 10,
-  baseDelayMs: 6e4,
-  maxDelayMs: 3e5,
-  backoffMode: "exponential"
-};
-function numericField(value, fallback, field) {
-  if (value === void 0) return fallback;
-  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
-  if (!Number.isFinite(n)) {
-    console.warn(`[bcp] acp.json throttleRetry.${field} must be a finite number, got ${JSON.stringify(value)} \u2014 using ${fallback}`);
-    return fallback;
-  }
-  return n;
-}
-function resolveThrottleRetry(cfg) {
-  if (cfg === false) return { ...DEFAULT_THROTTLE_RETRY, enabled: false };
-  const c = typeof cfg === "object" ? cfg : {};
-  const base = Math.max(1, Math.floor(numericField(c.baseDelayMs, DEFAULT_THROTTLE_RETRY.baseDelayMs, "baseDelayMs")));
-  const explicitMax = c.maxDelayMs === void 0 ? void 0 : Math.floor(numericField(c.maxDelayMs, DEFAULT_THROTTLE_RETRY.maxDelayMs, "maxDelayMs"));
-  const maxDelay = Math.max(base, explicitMax ?? DEFAULT_THROTTLE_RETRY.maxDelayMs);
-  return {
-    enabled: c.enabled !== false,
-    maxRetries: Math.max(1, Math.floor(numericField(c.maxRetries, DEFAULT_THROTTLE_RETRY.maxRetries, "maxRetries"))),
-    baseDelayMs: base,
-    maxDelayMs: maxDelay,
-    backoffMode: c.backoffMode ?? "exponential"
-  };
-}
-function throttleDelayMs(kickNumber, r) {
-  const delay = r.backoffMode === "exponential" ? r.baseDelayMs * 2 ** (Math.max(1, kickNumber) - 1) : r.baseDelayMs;
-  return Math.min(delay, r.maxDelayMs);
-}
-var INITIAL_THROTTLE_STATE = { attempts: 0, kicks: 0, candidate: false };
-var ThrottleEpisode = class {
-  state = { ...INITIAL_THROTTLE_STATE };
-  cancel = null;
-  reset() {
-    this.state = { ...INITIAL_THROTTLE_STATE };
-    if (this.cancel) {
-      this.cancel.abort();
-      this.cancel = null;
-    }
-  }
-  onProgress() {
-    this.reset();
-  }
-  onUserMessage(kick) {
-    if (!kick) this.reset();
-  }
-  onThrottleError(maxRetries) {
-    if (this.state.attempts >= maxRetries) {
-      this.state = { ...this.state, candidate: false };
-      return "exhausted";
-    }
-    this.state = { attempts: this.state.attempts + 1, kicks: this.state.kicks, candidate: true };
-    return "rewrite";
-  }
-  onNonThrottleError() {
-    this.state = { ...this.state, candidate: false };
-  }
-  readyToKick(maxRetries) {
-    return this.state.candidate && this.state.attempts < maxRetries;
-  }
-  onKickStarted() {
-    this.state = { ...this.state, kicks: this.state.kicks + 1 };
-  }
-  onKickCancelled() {
-    this.reset();
-  }
-  sleepController() {
-    if (!this.cancel) this.cancel = new AbortController();
-    return this.cancel;
-  }
-  cancelSleep() {
-    this.cancel?.abort();
-  }
-};
-async function abortableSleep(ms, signal) {
-  const end = Date.now() + ms;
-  for (; ; ) {
-    if (signal.aborted) return "aborted";
-    const remaining = end - Date.now();
-    if (remaining <= 0) return "ok";
-    await new Promise((resolve3) => setTimeout(resolve3, Math.min(250, remaining)));
-  }
-}
-
 // src/branch-guard.ts
 var marks = /* @__PURE__ */ new WeakMap();
 function baseIdOf2(id) {
@@ -22696,7 +22722,7 @@ function resolveActivePack(adapter, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.1.13";
+    return "0.1.14";
   } catch {
     return "dev";
   }
@@ -23746,7 +23772,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.1.13" ? `billion-context-pi@${"0.1.13"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.1.14" ? `billion-context-pi@${"0.1.14"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -25164,7 +25190,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     if (event?.reason === "resume") runtime.armResumeCleanup(sid);
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.13" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.1.14" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(true);
     } catch (e) {

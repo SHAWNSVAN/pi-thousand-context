@@ -7,7 +7,7 @@ import { isWindowPreset, type AdapterConfig, type CompressConfig, type Repetitio
 import type { PiPromptSections } from "./system-prompt.js";
 import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
-import type { ThrottleRetryConfig } from "./throttle-retry.js";
+import { resolveThrottleRetry, type ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
 import type { CostPruneConfig } from "./cost-prune.js";
 import { debug } from "./log.js";
@@ -183,6 +183,7 @@ export function applyUserConfig(adapter: AdapterConfig, user: UserAcpConfig): Ad
     coreOverrides: adapter.coreOverrides,
     externalSystemPrompt: adapter.externalSystemPrompt,
   };
+  if ("throttleRetry" in user) result.throttleRetry = resolveThrottleRetry(user.throttleRetry);
   if ("windowPreset" in user) {
     if (isWindowPreset(user.windowPreset)) {
       result.windowPreset = user.windowPreset;

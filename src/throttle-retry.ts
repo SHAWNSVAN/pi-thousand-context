@@ -70,20 +70,32 @@ function numericField(value: unknown, fallback: number, field: string): number {
   return n;
 }
 
-export function resolveThrottleRetry(cfg: boolean | ThrottleRetryConfig | undefined): ResolvedThrottleRetry {
+export function resolveThrottleRetry(cfg: unknown): ResolvedThrottleRetry {
   if (cfg === false) return { ...DEFAULT_THROTTLE_RETRY, enabled: false };
-  const c = typeof cfg === "object" ? cfg : {};
+  if (cfg === true || cfg === undefined) return { ...DEFAULT_THROTTLE_RETRY };
+  if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
+    console.warn(`[bcp] acp.json throttleRetry must be a boolean or an object, got ${JSON.stringify(cfg)} — using defaults`);
+    return { ...DEFAULT_THROTTLE_RETRY };
+  }
+  const c = cfg as Record<string, unknown>;
+  const { enabled, backoffMode } = c;
+  if (enabled !== undefined && typeof enabled !== "boolean") {
+    console.warn(`[bcp] acp.json throttleRetry.enabled must be a boolean — using ${DEFAULT_THROTTLE_RETRY.enabled}`);
+  }
+  if (backoffMode !== undefined && backoffMode !== "fixed" && backoffMode !== "exponential") {
+    console.warn(`[bcp] acp.json throttleRetry.backoffMode must be fixed or exponential — using ${DEFAULT_THROTTLE_RETRY.backoffMode}`);
+  }
   const base = Math.max(1, Math.floor(numericField(c.baseDelayMs, DEFAULT_THROTTLE_RETRY.baseDelayMs, "baseDelayMs")));
   const explicitMax = c.maxDelayMs === undefined
     ? undefined
     : Math.floor(numericField(c.maxDelayMs, DEFAULT_THROTTLE_RETRY.maxDelayMs, "maxDelayMs"));
   const maxDelay = Math.max(base, explicitMax ?? DEFAULT_THROTTLE_RETRY.maxDelayMs);
   return {
-    enabled: c.enabled !== false,
+    enabled: typeof enabled === "boolean" ? enabled : DEFAULT_THROTTLE_RETRY.enabled,
     maxRetries: Math.max(1, Math.floor(numericField(c.maxRetries, DEFAULT_THROTTLE_RETRY.maxRetries, "maxRetries"))),
     baseDelayMs: base,
     maxDelayMs: maxDelay,
-    backoffMode: c.backoffMode ?? "exponential",
+    backoffMode: backoffMode === "fixed" ? backoffMode : DEFAULT_THROTTLE_RETRY.backoffMode,
   };
 }
 

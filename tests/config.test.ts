@@ -12,7 +12,28 @@ import {
   type AdapterConfig,
 } from "../src/config.js";
 
+import { DEFAULT_THROTTLE_RETRY, resolveThrottleRetry } from "../src/throttle-retry.js";
+
 const EMPTY: AdapterConfig = {};
+
+test("invalid throttleRetry shapes use defaults and warn", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  for (const value of [null, [], "false", 1]) {
+    assert.deepEqual(resolveThrottleRetry(value), DEFAULT_THROTTLE_RETRY);
+  }
+  assert.equal(warn.mock.callCount(), 4);
+  assert.equal(resolveThrottleRetry(false).enabled, false);
+  assert.equal(resolveThrottleRetry({ baseDelayMs: 12 }).baseDelayMs, 12);
+});
+
+test("invalid nudge growth values yield to a shallower valid layer or the default", () => {
+  for (const value of [null, "abc", -1, 0, 1.5, NaN]) {
+    const invalid = { nudgeGrowthTokens: value as number };
+    assert.equal(mergeCompress({ nudgeGrowthTokens: 50 }, { nudgeGrowthTokens: 42 }, invalid).nudgeGrowthTokens, 42);
+    assert.equal(mergeCompress({ nudgeGrowthTokens: 50 }, invalid, invalid).nudgeGrowthTokens, 50);
+    assert.equal(mergeCompress(invalid, invalid, invalid).nudgeGrowthTokens, undefined);
+  }
+});
 
 test("resolveConfig uses the live model context window as-is (no cap on large windows)", () => {
   const cfg = resolveConfig(EMPTY, 1_000_000);

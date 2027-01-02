@@ -3,6 +3,11 @@
 Only this fork's changes. Earlier history:
 [kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- fix: sidecars with malformed absorption or rule records stay read-only and retain their original bytes.
+- fix: invalid `throttleRetry` values use the retry defaults with a warning. Invalid `nudgeGrowthTokens` values defer to the next valid setting or the default.
+
 ## 0.1.13
 
 - fix: the lean facade no longer registers an empty `acp_context` shell when the upstream extension registers no tools (disabled or proxy stand-down).

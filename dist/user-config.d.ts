@@ -3,7 +3,7 @@ import { type AdapterConfig, type CompressConfig, type RepetitionGuardConfig, ty
 import type { PiPromptSections } from "./system-prompt.js";
 import type { NudgeSectionsConfig, ToolPromptsConfig } from "./surface.js";
 import type { DegenerationGuardConfig } from "./degeneration.js";
-import type { ThrottleRetryConfig } from "./throttle-retry.js";
+import { type ThrottleRetryConfig } from "./throttle-retry.js";
 import type { IdleCompactConfig } from "./idle-compact.js";
 import type { CostPruneConfig } from "./cost-prune.js";
 /** User-facing config keys (subset of AdapterConfig). Loaded only from

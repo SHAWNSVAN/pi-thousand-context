@@ -74,6 +74,14 @@ test("protected sidecars: newer schema, corrupt JSON, and bad blocks stay byte-i
       raw: JSON.stringify({ schemaVersion: 1, futureTop: "keep", blocks: [validBlock("b1"), null] }),
     },
     {
+      name: "bad absorbed record",
+      raw: JSON.stringify({ blocks: [validBlock("b1")], absorbed: [null] }),
+    },
+    {
+      name: "bad rule record",
+      raw: JSON.stringify({ blocks: [validBlock("b1")], rules: [null] }),
+    },
+    {
       name: "bad block shape",
       raw: JSON.stringify({ schemaVersion: 1, futureTop: "keep", blocks: [{ ...validBlock("b1"), active: "yes" }] }),
     },
@@ -190,6 +198,8 @@ test("normal v1 load/save preserves additive top-level and block fields", async 
       producer: "test@1",
       futureTop: { keep: true },
       blocks: [{ ...validBlock("b1"), futureBlock: "keep" }],
+      absorbed: [{ toolCallId: "t1", callMessageId: "m1", resultMessageId: "m2", summary: "summary", tokensReclaimed: 100, createdAt: 1 }],
+      rules: [{ id: "r1", text: "Keep the original" }],
     });
     await writeFile(sidecar, raw, "utf8");
     const store = new SessionStateStore();
@@ -204,6 +214,9 @@ test("normal v1 load/save preserves additive top-level and block fields", async 
     assert.deepEqual(saved.futureTop, { keep: true }, "additive top-level field survives normal v1 save");
     assert.equal(saved.blocks[0].futureBlock, "keep", "additive block field survives normal v1 save");
     assert.equal(saved.blocks[0].summary, "updated");
+    const original = JSON.parse(raw);
+    assert.deepEqual(saved.absorbed, original.absorbed);
+    assert.deepEqual(saved.rules, original.rules);
     assert.equal(saved.schemaVersion, 1);
     assert.equal(await warningCount(logFile, "session.jsonl.acp.json"), 0);
     assert.deepEqual(await noTempFiles(dir), []);

@@ -272,6 +272,10 @@ export function resolveRepetitionGuard(adapter: AdapterConfig): { enabled: boole
   return { enabled: true, warn: REPETITION_GUARD_DEFAULTS.warn, abort: REPETITION_GUARD_DEFAULTS.abort };
 }
 
+function nudgeGrowthOverride(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
 /** Per-field deepest-wins merge of the three compression levels (global →
  *  provider → model). An undefined field at a deeper level does NOT clear a
  *  value set at a shallower level — only a defined value overrides. */
@@ -284,7 +288,8 @@ export function mergeCompress(
     maxContextLimit: model?.maxContextLimit ?? provider?.maxContextLimit ?? global?.maxContextLimit,
     minNudgeUsagePct: model?.minNudgeUsagePct ?? provider?.minNudgeUsagePct ?? global?.minNudgeUsagePct,
     emergencyThresholdPercent: model?.emergencyThresholdPercent ?? provider?.emergencyThresholdPercent ?? global?.emergencyThresholdPercent,
-    nudgeGrowthTokens: model?.nudgeGrowthTokens ?? provider?.nudgeGrowthTokens ?? global?.nudgeGrowthTokens,
+    nudgeGrowthTokens: nudgeGrowthOverride(model?.nudgeGrowthTokens) ??
+      nudgeGrowthOverride(provider?.nudgeGrowthTokens) ?? nudgeGrowthOverride(global?.nudgeGrowthTokens),
     minPressureBenefitTokens: model?.minPressureBenefitTokens ?? provider?.minPressureBenefitTokens ?? global?.minPressureBenefitTokens,
     reasoning: {
       drop: model?.reasoning?.drop ?? provider?.reasoning?.drop ?? global?.reasoning?.drop,

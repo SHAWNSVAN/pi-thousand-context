@@ -27,7 +27,7 @@ export interface ResolvedThrottleRetry {
     backoffMode: "exponential" | "fixed";
 }
 export declare const DEFAULT_THROTTLE_RETRY: ResolvedThrottleRetry;
-export declare function resolveThrottleRetry(cfg: boolean | ThrottleRetryConfig | undefined): ResolvedThrottleRetry;
+export declare function resolveThrottleRetry(cfg: unknown): ResolvedThrottleRetry;
 export declare function throttleDelayMs(kickNumber: number, r: ResolvedThrottleRetry): number;
 export interface ThrottleEpisodeState {
     attempts: number;

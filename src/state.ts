@@ -111,6 +111,21 @@ function isValidBlock(value: unknown): value is CompressionBlock {
 
 type ParsedSidecar = { kind: "valid"; parsed: SidecarParsed } | { kind: "newer"; schemaVersion: number } | { kind: "invalid"; reason: string };
 
+function isValidAbsorbRecord(value: unknown): boolean {
+  return isRecord(value) &&
+    typeof value.toolCallId === "string" &&
+    typeof value.callMessageId === "string" &&
+    typeof value.resultMessageId === "string" &&
+    (value.absorbCallId === undefined || typeof value.absorbCallId === "string") &&
+    typeof value.summary === "string" &&
+    Number.isFinite(value.tokensReclaimed) &&
+    (value.createdAt === undefined || Number.isFinite(value.createdAt));
+}
+
+function isValidRuleRecord(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === "string" && typeof value.text === "string";
+}
+
 function validateSidecar(value: unknown): ParsedSidecar {
   if (!isRecord(value)) return { kind: "invalid", reason: "root-not-object" };
   if (value.schemaVersion !== undefined) {
@@ -134,8 +149,12 @@ function validateSidecar(value: unknown): ParsedSidecar {
   }
   if (value.nudge !== undefined && !isRecord(value.nudge)) return { kind: "invalid", reason: "nudge-invalid" };
   if (value.stats !== undefined && !isRecord(value.stats)) return { kind: "invalid", reason: "stats-invalid" };
-  if (value.absorbed !== undefined && !Array.isArray(value.absorbed)) return { kind: "invalid", reason: "absorbed-invalid" };
-  if (value.rules !== undefined && !Array.isArray(value.rules)) return { kind: "invalid", reason: "rules-invalid" };
+  if (value.absorbed !== undefined && (!Array.isArray(value.absorbed) || !value.absorbed.every(isValidAbsorbRecord))) {
+    return { kind: "invalid", reason: "absorbed-invalid" };
+  }
+  if (value.rules !== undefined && (!Array.isArray(value.rules) || !value.rules.every(isValidRuleRecord))) {
+    return { kind: "invalid", reason: "rules-invalid" };
+  }
   if (value.terminalStreak !== undefined && !isNonNegativeInteger(value.terminalStreak)) {
     return { kind: "invalid", reason: "terminalStreak-invalid" };
   }
