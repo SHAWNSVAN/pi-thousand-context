@@ -3,7 +3,7 @@
 Only this fork's changes. Earlier history:
 [kunkun9527/billion-context-pi-lean](https://github.com/kunkun9527/billion-context-pi-lean/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.1.15
 
 - fix: sidecars with malformed absorption or rule records stay read-only and retain their original bytes.
 - fix: invalid `throttleRetry` values use the retry defaults with a warning. Invalid `nudgeGrowthTokens` values defer to the next valid setting or the default.
